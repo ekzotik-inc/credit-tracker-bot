@@ -36,11 +36,66 @@ const field=(label,key,val='',type='text',attrs='required')=>`<label>${label}<in
 const amount=(label,key,val)=>field(label,key,decimal(val),'text','required inputmode="decimal" maxlength="17"')
 const select=(label,key,options)=>`<label>${label}<select name="${key}">${options}</select></label>`
 const opt=(val,text,on)=>`<option value="${val}" ${on?'selected':''}>${text}</option>`
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+const easing='cubic-bezier(.2,.78,.22,1)'
+function animate(el,frames,duration=280,delay=0){
+ if(!el?.animate || reduced.matches)return
+ return el.animate(frames,{duration,delay,easing,fill:'backwards'})
+}
+function enter(el,y,delay=0){
+ animate(el,[{opacity:0,transform:'translateY('+y+'px)'},{opacity:1,transform:'none'}],310,delay)
+}
+let previousMonth,closing=false
+function transition(action,id){
+ const first=!previousMonth
+ const direction=previousMonth<month?1:-1
+ const switched=previousMonth!==month
+ previousMonth=month
+ if(reduced.matches)return
+ if(first)enter($('.hero'),12)
+ else if(switched)enter($('.switch button:nth-child(2)'),direction*9)
+ enter($('.big'),direction*12)
+ enter($('.sub'),direction*8,35)
+ enter($('.empty'),14,60)
+ if(first||switched||!action){
+   const cards=view.querySelectorAll('article')
+   for(let i=0;i<Math.min(8,cards.length);i++){
+     enter(cards[i],first?20:direction*12,(first?85:15)+i*36)
+   }
+ }else{
+   const card=view.querySelector('[data-loan="'+id+'"]')
+   if(!card)return
+   enter(card,8)
+   if(action==='pay'){
+     animate(card.querySelector('.info span'),[
+       {opacity:0,transform:'scale(.75)'},{opacity:1,transform:'scale(1.08)'},{transform:'scale(1)'}
+     ],390,90)
+     card.classList.add('confirmed')
+   }
+ }
+}
+async function dismiss(){
+ if(closing||!modal.open)return
+ closing=true
+ modal.classList.add('leaving')
+ const out=animate(modal,[{opacity:1,transform:'none'},{opacity:0,transform:'translateY(32px)'}],165)
+ if(out)await out.finished.catch(()=>{})
+ modal.close()
+ modal.classList.remove('leaving')
+ closing=false
+}
+modal.addEventListener('cancel',event=>{
+ event.preventDefault()
+ if(!busy)dismiss()
+})
+
 function sheet(title,content,button,action,params={},message='Сохранено'){
- form.innerHTML=`<div class="row"><h2>${title}</h2><button type="button" aria-label="Закрыть" class="icon" onclick="modal.close()">${icon('close')}</button></div>${content}<p class="danger" role="alert"></p>${button?`<button class="primary full" type="submit">${button}</button>`:''}`
+ if(busy||closing)return
+ const nested=modal.open
+ form.innerHTML=`<div class="row"><h2>${title}</h2><button type="button" aria-label="Закрыть" class="icon" onclick="if(!busy)dismiss()">${icon('close')}</button></div>${content}<p class="danger" role="alert"></p>${button?`<button class="primary full" type="submit">${button}</button>`:''}`
  form.onsubmit=async ev=>{
  ev.preventDefault()
- if(busy||!action)return
+ if(busy||closing||!action)return
  busy=true
  const submit=form.querySelector('[type=submit]')
  submit.disabled=true
@@ -59,13 +114,17 @@ function sheet(title,content,button,action,params={},message='Сохранено
  if(action==='add'){currency=data.currency;month=data.first.slice(0,7);tab=0}
  if(action==='adjust')month=data.due.slice(0,7)
  if(action==='pay'&&Number(data.bill)){month=db.bills.find(b=>b.id===Number(data.bill)).due.slice(0,7)}
- modal.close();render()
+ await dismiss()
+ render(action,action==='add'?db.loans.at(-1).id:params.loan)
  if(tg?.isVersionAtLeast?.('6.1'))tg.HapticFeedback.notificationOccurred('success')
  clearTimeout(timer);$('#toast').textContent=message;timer=setTimeout(()=>$('#toast').textContent='',2500)
  }catch(e){form.querySelector('[role=alert]').textContent=e.message}
  finally{busy=false;submit.disabled=false}
  }
- modal.showModal();modal.scrollTop=0
+ if(!nested)modal.showModal()
+ modal.scrollTop=0
+ if(nested)enter(form,10)
+ else animate(modal,[{opacity:0,transform:'translateY(45px)'},{opacity:1,transform:'none'}],290)
 }
 paths.bell='M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0'
 paths.tick='M4 12l5 5L20 6'
@@ -87,7 +146,7 @@ function card(l,b){
  const done=b&&!b.rest, late=b&&b.rest&&b.due<db.today
  const next=billsFor(l.id).find(i=>i.due.startsWith(nextMonth(month)))
  const status=!b?'Нет взноса':done?'Оплачено':late?'Просрочено':p?'Частично':'Не оплачено'
- return `<article class="c${l.id%4}">
+ return `<article data-loan="${l.id}" class="c${l.id%4}">
  <button class="top" onclick="details(${l.id},${b?.id||0})">
  <span class="badge">${icon('bank')}</span>
  <span class="grow"><strong>${esc(l.bank)}</strong><small>${esc(l.title)||'Кредит'}${l.total?' · '+money(l.total):''}</small></span>
@@ -99,7 +158,7 @@ function card(l,b){
  ${done?next?`<button class="future ${next.rest?'':'paid'}" onclick="move(1)">${monthLabel(nextMonth(month))} ${next.rest?'· Не оплачено':'✓ Оплачено'}</button>`:'':`<button class="pay" onclick="pay(${b.id})">${p?'Осталось '+money(b.rest):'Я оплатил'}</button>`}</div>`:`<small>${status} за этот месяц</small>`}
  </article>`
 }
-function render(){
+function render(action,id){
  const active=db.loans.filter(l=>!l.closed)
  const cs=[...new Set(active.map(l=>l.currency))]
  if(!cs.includes(currency))currency=cs[0]||'UZS'
@@ -118,6 +177,7 @@ function render(){
  ${prev?`<button class="red" onclick="month='${prev.due.slice(0,7)}';render()">Просрочено · ${fmt(prev.due)} →</button>`:''}
  ${due.map(b=>card(loan(b.loan),b)).join('')+other.map(l=>card(l)).join('')||'<div class="empty">'+icon('wallet')+'<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>'}
  ${db.payments.length||db.loans.some(l=>l.closed)?'<button class="history" onclick="historySheet()">История оплат и архив →</button>':''}`
+ transition(action,id)
 }
 function edit(id){
  const l=loan(id)||{}, b=billsFor(id).find(i=>i.rest)||billsFor(id).at(-1)

@@ -103,3 +103,39 @@ input[type=date],input[type=time]{appearance:none;-webkit-appearance:none}
 input::-webkit-date-and-time-value{text-align:left}
 #toast:not(:empty){width:max-content;max-width:90%;white-space:normal;overflow-wrap:anywhere;bottom:calc(20px + var(--bottom))}
 @media(max-width:355px){body{--edge:10px}}
+
+/* Touch feedback and sheet transitions */
+button{-webkit-tap-highlight-color:transparent}
+@media(prefers-reduced-motion:no-preference){
+  button,article{transition:transform .26s cubic-bezier(.2,.9,.35,1.35),opacity .18s,filter .2s}
+  button:active{transform:scale(.95);opacity:.9;filter:brightness(1.14);transition-duration:70ms}
+  article:has(.top:active){transform:scale(.978);filter:brightness(1.1);transition-duration:80ms}
+  .top:active{transform:none}
+  .pay,.primary,.badge{position:relative;overflow:hidden}
+  .pay::after,.primary::after{
+    content:'';position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(circle,#ffffff65,transparent 68%);
+    transform:scale(1.8);opacity:0;transition:opacity .3s,transform .36s;
+  }
+  .pay:active::after,.primary:active::after{opacity:1;transform:scale(.65);transition-duration:65ms}
+  dialog[open]::backdrop{animation:veil .22s ease-out}
+  dialog.leaving::backdrop{animation:veil .16s ease-in reverse both}
+  dialog.leaving{pointer-events:none}
+  .confirmed{animation:confirm .9s ease-out}
+  .confirmed .badge::after{
+    content:'';position:absolute;inset:0;background:linear-gradient(115deg,transparent 25%,#fff9,transparent 70%);
+    animation:glint .65s ease-out both;
+  }
+  #toast:not(:empty){animation:notify 2.5s ease both;pointer-events:none}
+  input,select{transition:box-shadow .2s}
+  input:focus,select:focus{box-shadow:0 0 0 2px #b59bff;outline:none}
+  button[type=submit]:disabled{animation:pending .7s ease-in-out infinite alternate}
+}
+@keyframes veil{from{opacity:0}to{opacity:1}}
+@keyframes pending{to{opacity:.94}}
+@keyframes glint{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes confirm{15%{border-color:#85f6cfbb;box-shadow:0 0 20px #85f6cf30}}
+@keyframes notify{
+  0%,100%{opacity:0;transform:translate(-50%,10px)}
+  10%,90%{opacity:1;transform:translate(-50%,0)}
+}
