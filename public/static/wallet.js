@@ -132,6 +132,7 @@ function sheet(title,content,button,action,params={},message='Сохранено
  if(nested)enter(form,10)
  else animate(modal,[{opacity:0,transform:'translateY(45px)'},{opacity:1,transform:'none'}],290)
 }
+paths.sort='M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4'
 paths.bell='M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0'
 paths.tick='M4 12l5 5L20 6'
 paths.more='M4 12h.1M12 12h.1M20 12h.1'
@@ -210,7 +211,7 @@ function render(action,id){
  <div class="caption">Осталось внести</div><div class="big">${money(left)}</div>
  <div class="sub">Всего за месяц · ${money(sum(due))}</div></section>
  ${cs.length>1?cs.map(c=>`<button class="chip ${currency===c?'on':''}" onclick="currency='${c}';render()">${c}</button>`).join(''):''}
- <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2><div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">↕ Порядок</button>':''}<button class="link" onclick="edit()">${icon('plus')} Добавить</button></div></div>
+ <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2><div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">'+icon('sort')+' Порядок</button>':''}<button class="link" onclick="edit()">${icon('plus')} Добавить</button></div></div>
  ${prev?`<button class="red" onclick="month='${prev.due.slice(0,7)}';render()">Просрочено · ${fmt(prev.due)} →</button>`:''}
  ${(db.sorted?list.map(l=>{const rows=due.filter(b=>b.loan===l.id);return rows.length?rows.map(b=>card(l,b)).join(''):card(l)}).join(''):due.map(b=>card(loan(b.loan),b)).join('')+other.map(l=>card(l)).join(''))||'<div class="empty">'+icon('wallet')+'<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>'}
  ${db.payments.length||db.loans.some(l=>l.closed)?'<button class="history" onclick="historySheet()">История оплат и архив →</button>':''}`
