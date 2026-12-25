@@ -1,8 +1,34 @@
 'use strict'
 const tg=window.Telegram?.WebApp
+const supported=v=>tg?.isVersionAtLeast?.(v)
+const lowPower=/Telegram-Android.*\bLOW\b/i.test(navigator.userAgent)
+if(lowPower)document.documentElement.classList.add('low')
+function syncChrome(){
+ // Keep the requested dark dashboard while matching the Telegram chrome.
+ const bar=tg?.colorScheme==='light'?'#28324d':'#242d46'
+ document.documentElement.style.setProperty('--bar',bar)
+ if(supported('6.9'))tg.setHeaderColor?.(bar)
+ if(supported('6.1'))tg.setBackgroundColor?.('#161c2d')
+ if(supported('7.10'))tg.setBottomBarColor?.('#161c2d')
+}
+syncChrome()
+tg?.onEvent?.('themeChanged',syncChrome)
 tg?.ready()
 tg?.expand()
 const $=q=>document.querySelector(q), view=$('#view'), modal=$('dialog'), form=$('form')
+// In some WebViews the keyboard reduces only the visual viewport.
+const viewport=window.visualViewport
+function syncKeyboard(){
+ const root=document.documentElement
+ if(!modal.open || !viewport || viewport.scale!==1){
+   root.style.removeProperty('--keyboard-edge')
+   return
+ }
+ root.style.setProperty('--keyboard-edge',Math.round(viewport.height+viewport.offsetTop)+'px')
+}
+viewport?.addEventListener('resize',syncKeyboard)
+viewport?.addEventListener('scroll',syncKeyboard)
+modal.addEventListener('close',syncKeyboard)
 const paths={
  bank:'M2 9l10-6 10 6H2m3 3v6m5-6v6m4-6v6m5-6v6M2 21h20',
  wallet:'M20 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6m18 6h-5a2 2 0 0 0 0 4h5',
@@ -17,7 +43,7 @@ const money=(n,c=currency)=>c==='UZS'?new Intl.NumberFormat('ru-RU',{maximumFrac
 const sum=(a,key='amount')=>a.reduce((s,i)=>s+i[key],0)
 const decimal=n=>n?String(n/100).replace('.',','):''
 const currencies=['UZS','RUB','KZT','USD','EUR','BYN','KGS','UAH']
-let db,month,currency,tab=0,timer,busy=false
+let db,month,currency,timer,busy=false
 function loan(id){return db.loans.find(l=>l.id===id)}
 function nameOf(l){return esc(l.bank)+(l.title?' · '+esc(l.title):'')}
 async function api(data={}){
@@ -39,7 +65,7 @@ const opt=(val,text,on)=>`<option value="${val}" ${on?'selected':''}>${text}</op
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const easing='cubic-bezier(.2,.78,.22,1)'
 function animate(el,frames,duration=280,delay=0){
- if(!el?.animate || reduced.matches)return
+ if(!el?.animate || lowPower||reduced.matches)return
  return el.animate(frames,{duration,delay,easing,fill:'backwards'})
 }
 function enter(el,y,delay=0){
@@ -51,11 +77,11 @@ function transition(action,id){
  const direction=previousMonth<month?1:-1
  const switched=previousMonth!==month
  previousMonth=month
- if(reduced.matches)return
+ if(lowPower||reduced.matches)return
  if(first)enter($('.hero'),12)
  else if(switched)enter($('.switch button:nth-child(2)'),direction*9)
- enter($('.big'),direction*12)
- enter($('.sub'),direction*8,35)
+ enter($('.coral b'),direction*10)
+ enter($('.amber b'),direction*8,35)
  enter($('.empty'),14,60)
  if(first||switched||!action){
    const cards=view.querySelectorAll('article')
@@ -89,6 +115,11 @@ modal.addEventListener('cancel',event=>{
  if(!busy)dismiss()
 })
 
+if(supported('6.1')&&tg.BackButton){
+ tg.BackButton.onClick(()=>{if(modal.open&&!busy)dismiss()})
+ modal.addEventListener('close',()=>tg.BackButton.hide())
+}
+
 function sheet(title,content,button,action,params={},message='Сохранено'){
  if(busy||closing)return
  const nested=modal.open
@@ -117,17 +148,22 @@ function sheet(title,content,button,action,params={},message='Сохранено
  }
  if(action==='reorder')data.order=Array.from(form.querySelectorAll('[data-sort]'),el=>Number(el.dataset.sort))
  await api({action,...params,...data})
- if(action==='add'){currency=data.currency;month=data.first.slice(0,7);tab=0}
+ if(action==='add'){currency=data.currency;month=data.first.slice(0,7)}
  if(action==='adjust')month=data.due.slice(0,7)
  if(action==='pay'&&Number(data.bill)){month=db.bills.find(b=>b.id===Number(data.bill)).due.slice(0,7)}
  await dismiss()
  render(action,action==='add'?db.loans.at(-1).id:params.loan)
- if(tg?.isVersionAtLeast?.('6.1'))tg.HapticFeedback.notificationOccurred('success')
+ if(tg?.isVersionAtLeast?.('6.1'))tg.HapticFeedback?.notificationOccurred?.('success')
  clearTimeout(timer);$('#toast').textContent=message;timer=setTimeout(()=>$('#toast').textContent='',2500)
  }catch(e){form.querySelector('[role=alert]').textContent=e.message}
  finally{busy=false;submit.disabled=false}
  }
- if(!nested)modal.showModal()
+ modal.setAttribute('aria-label',title)
+ if(!nested){
+   modal.showModal()
+   syncKeyboard()
+   if(supported('6.1'))tg.BackButton?.show()
+ }else form.querySelector('.icon').focus({preventScroll:true})
  modal.scrollTop=0
  if(nested)enter(form,10)
  else animate(modal,[{opacity:0,transform:'translateY(45px)'},{opacity:1,transform:'none'}],290)
@@ -149,22 +185,76 @@ function reminder(b,l){
  const start=b.reminder||new Date(Date.parse(b.due)-l.lead*86400000).toISOString().slice(0,10)
  return dateLabel(start<db.today && b.due>=db.today?b.due:start)+' · '+pad(l.hour)+':'+pad(l.minute||0)
 }
+Object.assign(paths,{
+ grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ archive:'M3 4h18v5H3zM5 9v11h14V9m-9 4h4',
+ cards:'M3 9h15v11H3zM6 6h15v11M3 13h15m-12 4h3',
+ clock:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2',
+ check:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7.5 12l3 3 6-6',
+ calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M8 3v4m8-4v4M3 10h18m-13 5h1m3 0h1m3 0h1',
+ more:'M4 12h.1M12 12h.1M20 12h.1'
+})
+const mark=`<svg viewBox="0 0 32 32" aria-hidden="true" class="mark"><path fill="#6988fb" d="M2 19l14 7 14-7v5l-14 7-14-7z"/><path fill="#5cb5ed" d="M2 11l14 7 14-7v5l-14 7-14-7z"/><path fill="#48d6de" d="M2 8l14-7 14 7-14 7z"/></svg>`
 function card(l,b){
  const p=b&&db.payments.find(p=>p.bill===b.id)
- const done=b&&!b.rest, late=b&&b.rest&&b.due<db.today
+ const done=b&&!b.rest,late=b&&b.rest&&b.due<db.today
  const next=billsFor(l.id).find(i=>i.due.startsWith(nextMonth(month)))
- const status=!b?'Нет взноса':done?'Оплачено':late?'Просрочено':p?'Частично':'Не оплачено'
- return `<article data-loan="${l.id}" class="c${l.id%4}">
+ const status=done?'Оплачено':late?'Просрочено':p?'Частично':'Не оплачено'
+ const tone=done?'green':late?'red':'peach'
+ const extra=done&&p?payDate(p):b?reminder(b,l):''
+ const label=[l.title?esc(l.title):'Кредит',l.total?money(l.total):''].filter(Boolean).join(' · ')
+ return `<article data-loan="${l.id}" class="c${listColor(l.id)}">
  <button class="top" onclick="details(${l.id},${b?.id||0})">
- <span class="badge">${icon('bank')}</span>
- <span class="grow"><strong>${esc(l.bank)}</strong><small>${esc(l.title)||'Кредит'}${l.total?' · '+money(l.total):''}</small></span>
- <span class="dots">${icon('more')}</span></button>
- ${b?`<div class="row info"><b>${money(b.amount)}</b><span class="${done?'green':late?'red':'peach'}">${done?'✓ ':''}${status}</span></div>
- <div class="row bottom"><button class="when" onclick="adjust(${b.id})">
- <span>${icon('calendar')}${dateLabel(b.due)}</span>
- <span>${icon(done?'tick':'bell')}${done&&p?payDate(p):reminder(b,l)}</span></button>
- ${done?next?`<button class="future ${next.rest?'':'paid'}" onclick="move(1)">${monthLabel(nextMonth(month))} ${next.rest?'· Не оплачено':'✓ Оплачено'}</button>`:'':`<button class="pay" onclick="pay(${b.id})">${p?'Осталось '+money(b.rest):'Я оплатил'}</button>`}</div>`:`<small>${status} за этот месяц</small>`}
+   <span class="badge">${icon('bank')}</span>
+   <span class="grow"><strong>${esc(l.bank)}</strong><small>${label}</small></span>
+   <span class="sr"> · Изменить кредит</span>
+ </button>
+ ${b?`<div class="info"><b>${money(b.amount)}</b><span class="${tone}">${status}</span></div>
+ <div class="bottom">
+   <button class="when" onclick="adjust(${b.id})">
+     <span>${icon('calendar')}<span class="sr">Срок</span>${dateLabel(b.due)}</span>
+     <span>${icon(done?'check':'bell')}<span class="sr">${done?'Внесено':'Напоминание'}</span>${extra}</span>
+   </button>
+   ${done?next?`<button class="future ${next.rest?'':'paid'}" onclick="move(1)">${monthLabel(nextMonth(month))} · ${next.rest?'Не оплачено':'Оплачено'} ${icon('next')}</button>`:'':`<button class="pay" onclick="pay(${b.id})">${p?'Доплатить '+money(b.rest):icon('tick')+' Я оплатил'}</button>`}
+ </div>`:'<small class="no-bill">В этом месяце платежа нет</small>'}
  </article>`
+}
+function listColor(id){return db.loans.findIndex(l=>l.id===id)%4}
+function metric(kind,k,title,value){
+ return `<div class="metric ${kind}${value.length>14?' long':''}"><div class="watermark">${icon(k)}</div>
+ <span>${title}</span><b>${value}</b><i aria-hidden="true"></i></div>`
+}
+function noticeRows(){
+ const upcoming=db.bills.filter(b=>b.rest&&!loan(b.loan).closed&&b.notify&&b.notify>=db.today)
+   .sort((a,b)=>a.notify.localeCompare(b.notify)||loan(a.loan).hour-loan(b.loan).hour||(loan(a.loan).minute||0)-(loan(b.loan).minute||0))
+ const seen=new Set()
+ return upcoming.filter(b=>!seen.has(b.loan)&&seen.add(b.loan)).map(b=>{
+   const l=loan(b.loan)
+   return `<button class="notice" onclick="edit(${l.id})"><span class="grow">
+    <strong>${nameOf(l)}</strong><small>${reminder(b,l)}</small>
+    <small>За ${monthLabel(b.due.slice(0,7)).toLowerCase()} · ${money(b.rest,l.currency)}</small></span>${icon('next')}</button>`
+ }).join('')||'<p>Нет предстоящих напоминаний</p>'
+}
+function showNotices(){
+ sheet('Напоминания', '<p>Ближайшие по каждому кредиту · Ташкент</p>'+noticeRows())
+}
+function showArchive(){
+ sheet('Архив',db.loans.filter(l=>l.closed).map(l=>`<button type="button" class="notice" onclick="archive(${l.id})">${nameOf(l)} ${icon('next')}</button>`).join('')||'<p>Закрытых кредитов пока нет.</p>')
+}
+function toolbar(){
+ return `<header><div class="brand">${mark}MyCash</div>
+ <div class="quick">
+ <button aria-label="История и архив" onclick="historySheet()">${icon('history')}</button>
+ <button aria-label="Напоминания" onclick="showNotices()">${icon('bell')}</button></div>
+ <button aria-label="Добавить кредит" class="primary add" onclick="edit()">${icon('plus')} Добавить</button>
+ </header>
+ <nav aria-label="Разделы">
+ <small>Меню</small>
+ <button class="current" aria-current="page" onclick="$('main').scrollTop=0;move(0)">${icon('grid')}Мои кредиты</button>
+ <button onclick="historySheet()">${icon('history')}История оплат</button>
+ <button onclick="showNotices()">${icon('bell')}Напоминания</button>
+ <button onclick="showArchive()">${icon('archive')}Архив</button>
+ </nav>`
 }
 function sortLoans(){
  const visible=new Set([...view.querySelectorAll('article[data-loan]')].map(el=>Number(el.dataset.loan)))
@@ -197,24 +287,58 @@ function shiftLoan(button,dir){
  row.scrollIntoView({block:'nearest'})
 }
 function render(action,id){
+ const focused=view.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null
  const active=db.loans.filter(l=>!l.closed)
  const cs=[...new Set(active.map(l=>l.currency))]
  if(!cs.includes(currency))currency=cs[0]||'UZS'
  const list=active.filter(l=>l.currency===currency)
- const due=db.bills.filter(b=>b.due.startsWith(month)&&list.includes(loan(b.loan)))
+ const activeIds=new Set(list.map(l=>l.id))
+ const due=db.bills.filter(b=>b.due.startsWith(month)&&activeIds.has(b.loan))
  const other=list.filter(l=>!due.some(b=>b.loan===l.id))
  const left=sum(due,'rest')
- const prev=db.bills.find(b=>b.due<db.today&&b.rest&&list.includes(loan(b.loan))&&b.due.slice(0,7)<month)
- view.innerHTML=`<header><button aria-label="История и архив" onclick="historySheet()">${icon('history')}</button>МОИ КРЕДИТЫ<button aria-label="Добавить кредит" onclick="edit()">${icon('plus')}</button></header>
- <section class="hero">
- <div class="switch"><button aria-label="Предыдущий месяц" onclick="move(-1)">${icon('prev')}</button><button onclick="move(0)">${monthLabel(month)} ${month.slice(0,4)}</button><button aria-label="Следующий месяц" onclick="move(1)">${icon('next')}</button></div>
- <div class="caption">Осталось внести</div><div class="big">${money(left)}</div>
- <div class="sub">Всего за месяц · ${money(sum(due))}</div></section>
- ${cs.length>1?cs.map(c=>`<button class="chip ${currency===c?'on':''}" onclick="currency='${c}';render()">${c}</button>`).join(''):''}
- <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2><div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">'+icon('sort')+' Порядок</button>':''}<button class="link" onclick="edit()">${icon('plus')} Добавить</button></div></div>
- ${prev?`<button class="red" onclick="month='${prev.due.slice(0,7)}';render()">Просрочено · ${fmt(prev.due)} →</button>`:''}
- ${(db.sorted?list.map(l=>{const rows=due.filter(b=>b.loan===l.id);return rows.length?rows.map(b=>card(l,b)).join(''):card(l)}).join(''):due.map(b=>card(loan(b.loan),b)).join('')+other.map(l=>card(l)).join(''))||'<div class="empty">'+icon('wallet')+'<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>'}
- ${db.payments.length||db.loans.some(l=>l.closed)?'<button class="history" onclick="historySheet()">История оплат и архив →</button>':''}`
+ const prev=db.bills.find(b=>b.due<db.today&&b.rest&&activeIds.has(b.loan)&&b.due.slice(0,7)<month)
+ const total=sum(due), paid=total-left
+ const percent=total?Math.min(left?99:100,Math.round(100*paid/total)):0
+ const nearest=due.find(b=>b.rest)
+ const dateTitle=nearest&&nearest.due<db.today?'Просрочен платёж':'Ближайший платёж'
+ const rows=db.sorted?list.flatMap(l=>{
+   const matches=due.filter(b=>b.loan===l.id)
+   return matches.length?matches.map(b=>card(l,b)):[card(l)]
+ }):[...due.map(b=>card(loan(b.loan),b)),...other.map(l=>card(l))]
+ const count=due.filter(b=>!b.rest).length
+ const currenciesBar=cs.length>1?`<div class="currencies">${cs.map(c=>`<button class="chip" aria-pressed="${currency===c}" onclick="currency='${c}';render()">${c}</button>`).join('')}</div>`:''
+ view.innerHTML=`${toolbar()}
+ <div class="dashboard">
+ <div class="row month">
+ <h1>Мои кредиты</h1>
+ <div class="switch" role="group" aria-label="Месяц платежа">
+  <button aria-label="Предыдущий месяц" onclick="move(-1)">${icon('prev')}</button>
+  <button title="Перейти к текущему месяцу" onclick="move(0)">${monthLabel(month)} ${month.slice(0,4)}</button>
+  <button aria-label="Следующий месяц" onclick="move(1)">${icon('next')}</button>
+ </div></div>
+ ${currenciesBar}
+ <section class="hero" aria-label="Сводка за выбранный месяц" aria-live="polite">
+  ${metric('cyan','wallet','За месяц',money(total))}
+  ${metric('coral','clock','Осталось',money(left))}
+  ${metric('amber','check','Внесено',money(paid))}
+  ${metric('violet','calendar',dateTitle,nearest?dateLabel(nearest.due):due.length?'Всё оплачено':'Нет платежей')}
+ </section>
+ <div class="progress"><div class="track"><i style="width:${percent}%"></i></div><span>Оплачено ${percent}%</span></div>
+ ${prev?`<button class="warning" onclick="month='${prev.due.slice(0,7)}';render()">Просрочено · ${fmt(prev.due)} ${icon('next')}</button>`:''}
+ <section aria-label="Список кредитов" class="loans">
+ <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2>
+ <div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">'+icon('sort')+' Порядок</button>':''}</div></div>
+ <div class="cards">${rows.join('')||`<div class="empty">${icon('wallet')}<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>`}</div>
+ </section>
+ <button class="history" onclick="historySheet()">${icon('history')} История оплат и архив ${icon('next')}</button>
+ </div>
+ <aside><div class="panel summary">
+  <h2>Оплата за месяц</h2>
+  <div class="ring" style="--pct:${percent}%"><b>${percent}%</b></div>
+  <span>Платежей закрыто · ${count} из ${due.length}</span>
+ </div>
+ <div class="panel"><h2>Напоминания</h2><small>Время Ташкента</small>${noticeRows()}</div></aside>`
+ if(focused)Array.from(view.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===focused)?.focus({preventScroll:true})
  transition(action,id)
 }
 function edit(id){
