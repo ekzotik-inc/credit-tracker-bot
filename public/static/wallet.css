@@ -68,3 +68,38 @@ input,select{border-radius:13px;display:block;padding:11px;width:100%;min-width:
 #toast:not(:empty){position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#151d36;border-radius:12px;padding:12px 20px;white-space:nowrap}
 @media(max-width:355px){main{padding-inline:10px}article{padding:12px}.info b{font-size:16px}.pay,.future{min-width:0;padding:9px}.when{font-size:11px}}
 .future{font-size:12px;padding:9px}.future.paid{color:#85f6cf}.big{font-variant-numeric:tabular-nums}.entry small{font-size:13px}article{padding-block:12px}.info{margin:9px 0}.bottom{padding-top:8px}
+
+/* Keep the WebView stationary. Only the list or the active sheet scrolls. */
+html,body{
+  width:100%;height:100%;overflow:hidden;overscroll-behavior:none;
+  -webkit-text-size-adjust:100%;
+}
+body{
+  position:fixed;inset:0;
+  --top:max(env(safe-area-inset-top,0px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px)));
+  --bottom:max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px),var(--tg-content-safe-area-inset-bottom,0px));
+  --edge:18px;
+}
+main,dialog{
+  width:100%;max-width:510px;min-width:0;
+  overflow-x:hidden;overflow-y:auto;overscroll-behavior:none;
+  touch-action:pan-y pinch-zoom;
+  padding-left:calc(var(--edge) + max(env(safe-area-inset-left,0px),var(--tg-safe-area-inset-left,0px),var(--tg-content-safe-area-inset-left,0px)));
+  padding-right:calc(var(--edge) + max(env(safe-area-inset-right,0px),var(--tg-safe-area-inset-right,0px),var(--tg-content-safe-area-inset-right,0px)));
+  padding-bottom:calc(32px + var(--bottom));
+  overflow-wrap:anywhere;
+}
+main{height:100%;height:min(100%,var(--tg-viewport-height,100dvh));padding-top:calc(14px + var(--top))}
+dialog{max-height:min(94dvh,calc(var(--tg-viewport-height,100dvh) - var(--top)))}
+body:has(dialog[open]) main{overflow:hidden}
+.row>*,.switch>*,.top>*,.pair>*,.when,button{min-width:0;max-width:100%}
+button{white-space:normal;overflow-wrap:anywhere}
+.bottom,.info,.heading,.switch{flex-wrap:wrap}
+.bottom{justify-content:space-between}
+.bottom .when{flex:0 1 auto}
+.pay,.future{flex:0 1 auto;margin-left:auto}
+input,select{max-width:100%;font-size:16px}
+input[type=date],input[type=time]{appearance:none;-webkit-appearance:none}
+input::-webkit-date-and-time-value{text-align:left}
+#toast:not(:empty){width:max-content;max-width:90%;white-space:normal;overflow-wrap:anywhere;bottom:calc(20px + var(--bottom))}
+@media(max-width:355px){body{--edge:10px}}
