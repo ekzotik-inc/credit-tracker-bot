@@ -74,6 +74,9 @@ const amount=(label,key,val)=>field(label,key,decimal(val),'text','required inpu
 const select=(label,key,options)=>`<label>${label}<select name="${key}">${options}</select></label>`
 const opt=(val,text,on)=>`<option value="${val}" ${on?'selected':''}>${text}</option>`
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+reduced.addEventListener?.('change',()=>{
+ if(reduced.matches)for(const animation of document.getAnimations?.()||[])animation.cancel()
+})
 const easing='cubic-bezier(.2,.78,.22,1)'
 function animate(el,frames,duration=280,delay=0){
  if(!el?.animate || lowPower||reduced.matches)return
@@ -126,9 +129,150 @@ modal.addEventListener('cancel',event=>{
  if(!busy)dismiss()
 })
 
+const screenNames={loans:'Мои кредиты',reminders:'Напоминания',history:'История оплат'}
+const pages=Object.keys(screenNames), nav=$('.quick'), main=$('main')
+function pageFromURL(){
+ const key=new URL(location.href).searchParams.get('page')
+ return pages.includes(key)?key:'loans'
+}
+let page=pageFromURL()
+const scrollPositions=new Map()
+function syncBack(){
+ if(!supported('6.1')||!tg.BackButton)return
+ if(modal.open||page!=='loans')tg.BackButton.show()
+ else tg.BackButton.hide()
+}
 if(supported('6.1')&&tg.BackButton){
- tg.BackButton.onClick(()=>{if(modal.open&&!busy)dismiss()})
- modal.addEventListener('close',()=>tg.BackButton.hide())
+ tg.BackButton.onClick(()=>{
+   if(!busy&&!closing){
+     if(modal.open)dismiss()
+     else navigate('loans')
+   }
+ })
+ modal.addEventListener('close',syncBack)
+}
+
+// Keep Telegram's launch fragment intact. Only one secondary entry sits above home.
+let pendingBack=null
+function navigate(next){
+ if(!db||modal.open||busy||closing)return
+ if(pendingBack!==null){pendingBack=next;return}
+ if(next===page){
+   main.scrollTop=0
+   if(page==='loans')move(0)
+   return
+ }
+ if(next==='loans'&&history.state?.fromLoans){
+   pendingBack=next
+   history.back()
+   return
+ }
+ const url=new URL(location.href)
+ if(next==='loans')url.searchParams.delete('page')
+ else url.searchParams.set('page',next)
+ if(page==='loans')history.pushState({fromLoans:true},'',url)
+ else history.replaceState(history.state,'',url)
+ changePage(next)
+}
+window.addEventListener('popstate',()=>{
+ if(modal.open&&!busy)modal.close()
+ const requested=pendingBack
+ pendingBack=null
+ changePage(pageFromURL())
+ if(requested&&requested!==page)navigate(requested)
+})
+function changePage(next){
+ if(next===page)return
+ scrollPositions.set(page,main.scrollTop)
+ const direction=Math.sign(pages.indexOf(next)-pages.indexOf(page))
+ page=next
+ if(!db)return
+ render('navigate')
+ main.scrollTop=scrollPositions.get(page)||0
+ for(const part of view.querySelectorAll('.sky,.loans')){
+   animate(part,[{opacity:.35,transform:'translateX('+direction*14+'px)'},{opacity:1,transform:'none'}],265)
+ }
+ if(!lowPower&&!reduced.matches&&supported('6.1'))tg.HapticFeedback?.selectionChanged?.()
+}
+
+let waterAnimations=[]
+function highlightPage(){
+ const target=nav.querySelector('[data-page="'+page+'"]')
+ const active=nav.querySelector('[aria-current]')
+ if(active===target)return
+ const drop=nav.querySelector('.drop')
+ const old=drop.getBoundingClientRect()
+ active?.removeAttribute('aria-current')
+ target.setAttribute('aria-current','page')
+ nav.hidden=false
+ drop.style.gridColumn=String(pages.indexOf(page)+1)
+ if(!active)return
+ // Measure the moving drop, so a second tap redirects it from its current position.
+ for(const animation of waterAnimations)animation.cancel()
+ waterAnimations=[]
+ if(lowPower||reduced.matches)return
+ const end=drop.getBoundingClientRect()
+ const dx=old.x+old.width/2-end.x-end.width/2
+ const dy=old.y+old.height/2-end.y-end.height/2
+ const jump=Math.min(48,27+Math.abs(dx)*.07)
+ const duration=470
+ function water(el,frames,ms,delay=0){
+   if(el.animate)waterAnimations.push(el.animate(frames,{id:'water',duration:ms,delay,easing:'linear'}))
+ }
+ const frame=(offset,x,y,sx,sy,angle=0)=>({offset,transform:`translate(${x}px,${y}px) rotate(${angle}deg) scale(${sx},${sy})`})
+ const sign=Math.sign(dx)
+ water(drop,[
+   frame(0,dx,dy,old.width/end.width,old.height/end.height),
+   frame(.09,dx*.98,dy+3,1.13,.84),
+   frame(.19,dx*.88,dy*.6-jump*.46,.85,1.16,-sign*32),
+   frame(.32,dx*.70,dy*.25-jump*.88,.91,1.1,-sign*56),
+   frame(.45,dx*.5,-jump,1.14,.89),
+   frame(.58,dx*.28,-jump*.85,.91,1.1,sign*56),
+   frame(.73,dx*.07,-jump*.39,.87,1.13,sign*27),
+   frame(.81,0,3,1.19,.79),
+   frame(.91,0,-2,.95,1.06),frame(1,0,0,1,1)
+ ],duration)
+ water(target.querySelector('svg'),[{transform:'translateY(0)'},{transform:'translateY(3px) scale(.9)'},{transform:'translateY(-2px) scale(1.08)'},{transform:'none'}],235,300)
+ water(target.querySelector('.ripple'),[{transform:'scale(.68)',opacity:.9},{transform:'scale(1.65)',opacity:0}],350,355)
+ for(const [i,bead] of target.querySelectorAll('i').entries()){
+   const x=i===0?-1:1
+   water(bead,[{transform:'translate(0,0) scale(.3)',opacity:0},{transform:`translate(${x*15}px,-16px)`,opacity:1},{transform:`translate(${x*21}px,-20px)`,opacity:.7},{transform:`translate(${x*28}px,-6px) scale(.2)`,opacity:0}],290,345+i*22)
+ }
+}
+
+function initNav(){
+ nav.innerHTML='<span class="drop" aria-hidden="true"></span>'+pages.map((key,i)=>`
+   <button data-page="${key}" aria-label="${screenNames[key]}" onclick="navigate('${key}')">
+    <span class="tab-icon">${icon(['home','bell','history'][i])}<span class="ripple"></span><i></i><i></i></span>
+    ${['Кредиты','Напоминания','История'][i]}
+   </button>`).join('')
+}
+
+function pageHeader(controls,summary){
+ return `<header>
+ <div class="sky">
+ <div class="row title"><h1 id="page-title" aria-live="polite">${screenNames[page]}</h1>
+ <button id="theme" role="switch" aria-label="Ночная тема" aria-checked="${document.documentElement.dataset.theme==='night'}" onclick="toggleTheme()">
+  <span class="toggle">${icon('moon')}${icon('sun')}<i></i></span>
+ </button></div>
+ ${controls}
+ <section class="hero" aria-label="Сводка" aria-live="polite">${summary}</section>
+ </div>
+ <div class="scene" aria-hidden="true"></div>
+ </header>`
+}
+
+function render(action,id){
+ const focused=view.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null
+ document.title=screenNames[page]
+ view.dataset.page=page
+ view.innerHTML=page==='loans'?loansPage():page==='reminders'?remindersPage():historyPage()
+ if(focused)Array.from(view.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===focused)?.focus({preventScroll:true})
+ highlightPage()
+ syncBack()
+ if(action==='navigate')return
+ if(page==='loans')transition(action,id)
+ else enter($('.hero'),9)
 }
 
 function sheet(title,content,button,action,params={},message='Сохранено'){
@@ -151,7 +295,7 @@ function sheet(title,content,button,action,params={},message='Сохранено
  }
  if(data.clock){[data.hour,data.minute]=data.clock.split(":")}
  if(action==="add"){data.day=Number(data.first.slice(-2));data.repeat=true;data.count=1}
- if(action==="edit"){data.monthly=data.amount;data.resetDay=Number(data.day)!==params.oldDay;data.resetAmount=data.amount!==params.oldAmount}
+ if(action==="edit"&&data.amount){data.monthly=data.amount;data.resetDay=Number(data.day)!==params.oldDay;data.resetAmount=data.amount!==params.oldAmount}
  if(action==='add'||action==='edit'){
    if(data.remindDay==='legacy'){delete data.remindDay;data.lead=loan(params.loan).lead}
    else data.lead=Number(data.remindDay)?0:-1
@@ -179,6 +323,8 @@ function sheet(title,content,button,action,params={},message='Сохранено
  if(nested)enter(form,10)
  else animate(modal,[{opacity:0,transform:'translateY(45px)'},{opacity:1,transform:'none'}],290)
 }
+paths.archive='M3 4h18v5H3zM5 9v11h14V9m-9 4h4'
+paths.clock='M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2'
 paths.sort='M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4'
 paths.bell='M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0'
 paths.tick='M4 12l5 5L20 6'
@@ -242,20 +388,117 @@ function reviewPayment(id){
  const b=bill(id), l=loan(b.loan)
  sheet('Оплачено',`<h3>${nameOf(l)}</h3>${db.payments.filter(p=>p.bill===id).map(line).join('')}`)
 }
-function noticeRows(){
- const upcoming=db.bills.filter(b=>b.rest&&!loan(b.loan).closed&&b.notify&&b.notify>=db.today)
-   .sort((a,b)=>a.notify.localeCompare(b.notify)||loan(a.loan).hour-loan(b.loan).hour||(loan(a.loan).minute||0)-(loan(b.loan).minute||0))
+const fullMonth=m=>monthLabel(m)+' '+m.slice(0,4)
+const clockText=l=>pad(l.hour)+':'+pad(l.minute||0)
+function dayText(d){
+ return dateLabel(d)+(d.slice(0,4)!==db.today.slice(0,4)?' '+d.slice(0,4):'')
+}
+function timeline(items,key,row){
+ const groups=new Map()
+ for(const item of items){
+   const date=item[key]
+   if(!groups.has(date))groups.set(date,[])
+   groups.get(date).push(item)
+ }
+ return Array.from(groups,([date,list])=>`
+ <section class="day">
+  <h3><time datetime="${date}">${dayText(date)}</time>${date===db.today?'<span>Сегодня</span>':''}</h3>
+  <div class="events">${list.map(row).join('')}</div>
+ </section>`).join('')
+}
+function eventRow(l,action,value,detail,sub,kind=''){
+ return `<button class="event ${kind}" onclick="${action}">
+   <span class="badge">${icon(loanIcon(l))}</span>
+   <span class="grow"><strong>${esc(l.bank)}</strong><small>${esc(l.title||'Кредит')}</small></span>
+   <span class="event-value"><strong>${value}</strong><small>${detail}</small></span>
+   ${icon('next')}
+   ${sub?`<span class="event-sub">${sub}</span>`:''}
+ </button>`
+}
+function remindersPage(){
+ const active=db.loans.filter(l=>!l.closed)
+ const loans=new Map(active.map(l=>[l.id,l]))
+ const now=new Date(Date.now()+5*3600000).toISOString()
+ const time=now.slice(0,10)===db.today?now.slice(11,16):'00:00'
  const seen=new Set()
- return upcoming.filter(b=>!seen.has(b.loan)&&seen.add(b.loan)).map(b=>{
-   const l=loan(b.loan)
-   return `<button class="notice" onclick="edit(${l.id})"><span class="grow">
-    <strong>${nameOf(l)}</strong><small>${reminder(b,l)}</small>
-    <small>За ${monthLabel(b.due.slice(0,7)).toLowerCase()} · ${money(b.rest,l.currency)}</small></span>${icon('next')}</button>`
- }).join('')||'<p>Нет предстоящих напоминаний</p>'
+ const events=db.bills.filter(b=>b.rest&&b.notify&&loans.has(b.loan)&&
+   (b.notify>db.today||b.notify===db.today&&clockText(loans.get(b.loan))>=time))
+   .sort((a,b)=>a.notify.localeCompare(b.notify)||clockText(loans.get(a.loan)).localeCompare(clockText(loans.get(b.loan))))
+   .filter(b=>!seen.has(b.loan)&&seen.add(b.loan))
+ const first=events[0], l=first&&loans.get(first.loan)
+ const others=active.filter(l=>!seen.has(l.id))
+ const simultaneous=first?events.filter(b=>b.notify===first.notify&&clockText(loans.get(b.loan))===clockText(l)).length-1:0
+ const header=pageHeader(`<div class="byline">${icon('clock')} Время Ташкента</div>`,`
+ <div class="summary">
+  <div><div class="caption">${first?'Ближайшее напоминание':'Расписание'}</div>
+  <div class="big">${first?dayText(first.notify)+' · '+clockText(l):'Нет напоминаний'}</div>
+  <div class="sub">${first?esc(l.bank)+(simultaneous?' и ещё '+simultaneous:' · '+money(first.rest,l.currency)):'Время можно задать для каждого кредита'}</div></div>
+  <img src="/static/chime.svg" alt="">
+ </div>`)
+ return header+`<section class="loans journal">
+ <div class="row heading"><h2>Расписание <em>${events.length}</em></h2></div>
+ ${timeline(events,'notify',b=>{
+   const l=loans.get(b.loan)
+   const period=b.due.slice(0,7)
+   return eventRow(l,`editReminder(${l.id})`,clockText(l),money(b.rest,l.currency),
+     'За '+(period.slice(0,4)===b.notify.slice(0,4)?monthLabel(period):fullMonth(period)).toLowerCase(),'notice')
+ })}
+ ${others.length?`<section class="day"><h3>Без предстоящих уведомлений</h3><div class="events">${others.map(l=>
+   eventRow(l,`editReminder(${l.id})`,l.remindDay===0||l.remindDay==null&&l.lead<0?'Выключено':'Нет дат','Настроить','','notice')).join('')}</div></section>`:''}
+ ${!active.length?`<div class="empty">${icon('bell')}<h2>Нет активных кредитов</h2><button class="primary" onclick="navigate('loans')">Мои кредиты</button></div>`:''}
+ </section>`
 }
-function showNotices(){
- sheet('Напоминания', '<p>Ближайшие по каждому кредиту · Ташкент</p>'+noticeRows())
+
+let historyMonth='',showArchive=false
+function setArchive(value){
+ showArchive=value
+ render()
+ main.scrollTop=0
 }
+function paymentDetails(id){
+ const p=db.payments.find(p=>p.id===id)
+ sheet('Детали оплаты',line(p))
+}
+function historyPage(){
+ const loans=new Map(db.loans.map(l=>[l.id,l]))
+ const bills=new Map(db.bills.map(b=>[b.id,b]))
+ const closed=db.loans.filter(l=>l.closed)
+ const months=[...new Set(db.payments.map(p=>p.paid.slice(0,7)))].sort().reverse()
+ if(!months.includes(historyMonth))historyMonth=''
+ const payments=db.payments.filter(p=>p.paid.startsWith(historyMonth))
+   .sort((a,b)=>b.paid.localeCompare(a.paid)||(b.time||'').localeCompare(a.time||'')||b.id-a.id)
+ const totals=new Map()
+ for(const p of payments){
+   const c=loans.get(p.loan).currency
+   totals.set(c,(totals.get(c)||0)+p.amount)
+ }
+ const filter=`<div class="byline"><label class="period">
+   ${icon('calendar')} ${historyMonth?fullMonth(historyMonth):'За всё время'} ${icon('next')}
+   <select aria-label="Месяц внесения" onchange="historyMonth=this.value;render();$('.period select').focus({preventScroll:true})">
+    ${opt('','За всё время',!historyMonth)}${months.map(m=>opt(m,fullMonth(m),m===historyMonth)).join('')}
+   </select>
+ </label></div>`
+ const header=pageHeader(showArchive?'<div class="byline">Архив кредитов</div>':filter,`
+ <div class="summary">
+ <div><div class="caption">${showArchive?'Закрытые кредиты':'Всего внесено'}</div>
+ <div class="big">${showArchive?closed.length:Array.from(totals,([c,n])=>money(n,c)).join('<br>')||'0'}</div>
+ <div class="sub">${showArchive?'Напоминания выключены':'Платежей · '+payments.length}</div></div>
+ <img src="/static/receipt.svg" alt="">
+ </div>`)
+ const archiveList=`<div class="events">${closed.map(l=>eventRow(l,`archive(${l.id})`,'Восстановить',l.currency,'','restore')).join('')}</div>`
+ const rows=timeline(payments,'paid',p=>{
+   const b=bills.get(p.bill)
+   const l=loans.get(p.loan)
+   return eventRow(l,`paymentDetails(${p.id})`,money(p.amount,l.currency),esc(p.time||''),b?'За '+fullMonth(b.due.slice(0,7)).toLowerCase():'В основной долг','receipt')
+ })
+ return header+`<section class="loans journal">
+ <div class="row heading"><h2>${showArchive?'Архив':'Платежи'}</h2>
+ <button class="link" onclick="setArchive(${!showArchive})">${icon(showArchive?'prev':'archive')}${showArchive?'К платежам':'Архив · '+closed.length}</button></div>
+ ${showArchive&&closed.length?archiveList:!showArchive&&rows?rows:
+ `<div class="empty">${icon(showArchive?'archive':'history')}<h2>${showArchive?'Архив пуст':'Платежей пока нет'}</h2><p>${showArchive?'Здесь появятся закрытые кредиты.':'Здесь будут видны дата и сумма каждой оплаты.'}</p></div>`}
+ </section>`
+}
+
 function sortLoans(){
  const visible=new Set([...view.querySelectorAll('article[data-loan]')].map(el=>Number(el.dataset.loan)))
  const all=[...Array.from(visible,loan),...db.loans.filter(l=>!l.closed&&!visible.has(l.id)),...db.loans.filter(l=>l.closed)]
@@ -286,8 +529,7 @@ function shiftLoan(button,dir){
  enter(other,adjacent-other.offsetTop)
  row.scrollIntoView({block:'nearest'})
 }
-function render(action,id){
- const focused=view.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null
+function loansPage(){
  const active=db.loans.filter(l=>!l.closed)
  const cs=[...new Set(active.map(l=>l.currency))]
  if(!cs.includes(currency))currency=cs[0]||'UZS'
@@ -304,26 +546,18 @@ function render(action,id){
    return matches.length?matches.map(b=>card(l,b)):[card(l)]
  }):[...due.map(b=>card(loan(b.loan),b)),...other.map(l=>card(l))]
  const currenciesBar=cs.length>1?`<div class="currencies">${cs.map(c=>`<button class="chip" aria-pressed="${currency===c}" onclick="currency='${c}';render()">${c}</button>`).join('')}</div>`:''
- view.innerHTML=`
- <header>
- <div class="sky">
- <div class="row title"><h1>Мои кредиты</h1>
- <button id="theme" role="switch" aria-label="Ночная тема" aria-checked="${document.documentElement.dataset.theme==='night'}" onclick="toggleTheme()">
-  <span class="toggle">${icon('moon')}${icon('sun')}<i></i></span>
- </button></div>
+ return pageHeader(`
  <div class="switch" role="group" aria-label="Месяц платежа">
   <button aria-label="Предыдущий месяц" onclick="move(-1)">${icon('prev')}</button>
   <button title="Перейти к текущему месяцу" onclick="move(0)">${monthLabel(month)} ${month.slice(0,4)}</button>
   <button aria-label="Следующий месяц" onclick="move(1)">${icon('next')}</button>
  </div>
  ${currenciesBar}
- <section class="hero" aria-label="Сводка за выбранный месяц" aria-live="polite">
+ `,`
   <div class="row caption"><span>${icon('wallet')}Осталось внести</span><span class="deadline">${nearest?(nearest.due<db.today?'Долг с ':'Ближайший · ')+fmt(nearest.due).slice(0,5):due.length?'Всё оплачено':'Нет платежей'}</span></div>
   <div class="big">${money(left)}</div>
   <div class="sub">Внесено ${money(paid)} из ${money(total)}</div>
- </section></div>
- <div class="scene" aria-hidden="true"></div>
- </header>
+ `)+`
  <section aria-label="Список кредитов" class="loans">
  <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2>
  <div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">'+icon('sort')+' Порядок</button>':''}
@@ -331,13 +565,7 @@ function render(action,id){
  ${prev?`<button class="warning" onclick="month='${prev.due.slice(0,7)}';render()">Просрочено · ${fmt(prev.due)} ${icon('next')}</button>`:''}
  <div class="cards">${rows.join('')||`<div class="empty">${icon('wallet')}<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>`}</div>
  </section>
- <nav class="quick" aria-label="Разделы">
- <button aria-label="Мои кредиты" aria-current="page" onclick="$('main').scrollTop=0;move(0)">${icon('home')}</button>
- <button aria-label="Напоминания" onclick="showNotices()">${icon('bell')}</button>
- <button aria-label="История и архив" onclick="historySheet()">${icon('history')}</button>
- </nav>`
- if(focused)Array.from(view.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===focused)?.focus({preventScroll:true})
- transition(action,id)
+`
 }
 function edit(id){
  const l=loan(id)||{}, b=billsFor(id).find(i=>i.rest)||billsFor(id).at(-1)
@@ -348,12 +576,26 @@ function edit(id){
  `<div class="pair">${amount('Платёж в месяц','amount',monthly)}${id?'<b>'+l.currency+'</b>':select('Валюта','currency',currencies.map(c=>opt(c,c,c===currency)).join(''))}</div>`+
  field('Сумма кредита · необязательно','total',decimal(l.total),'text','inputmode="decimal"')+
  (id?field('Число платежа каждый месяц','day',day,'number','required min="1" max="31"'):field('Дата первого платежа','first',db.today,'date',`required min="${db.today.slice(0,7)}-01"`))+
- `<div class="pair">${select('Каждый месяц','remindDay',
+ reminderFields(l),
+ 'Сохранить',id?'edit':'add',id?{loan:id,currency:l.currency,oldDay:day,oldAmount:monthly}:{})
+ bindReminderFields(id)
+}
+function editReminder(id){
+ const l=loan(id)
+ const {bank,title,total,currency}=l
+ sheet('Напоминание',`<h3>${nameOf(l)}</h3>`+reminderFields(l),'Сохранить','edit',
+   {loan:id,bank,title,total,currency},'Напоминание сохранено')
+ bindReminderFields(id)
+}
+function reminderFields(l){
+ const id=l.id
+ return `<div class="pair">${select('Каждый месяц','remindDay',
  (id&&l.remindDay==null?opt('legacy',l.lead<0?'Выключено':l.lead?'Как раньше · за '+l.lead+' дн.':'В день оплаты',true):'')+
  Array.from({length:31},(_,i)=>opt(i+1,(i+1)+' числа',i+1===(l.remindDay??Number(db.today.slice(-2)))&&!id||l.remindDay===i+1)).join('')+opt(0,'Выключить',l.remindDay===0))}${field('Ташкент','clock',pad(l.hour??10)+':'+pad(l.minute||0),'time','required step="600"')}</div>`+
  select('За какой месяц напомнить','period',opt('same','За текущий месяц',!l.previous)+opt('previous','За следующий месяц',l.previous))+
- '<p>Одно уведомление в выбранное число. Если такого дня нет — в последний день месяца. Время с шагом 10 минут.</p>',
- 'Сохранить',id?'edit':'add',id?{loan:id,currency:l.currency,oldDay:day,oldAmount:monthly}:{})
+ '<p>Одно уведомление в выбранное число. Если такого дня нет — в последний день месяца. Время с шагом 10 минут.</p>'
+}
+function bindReminderFields(id){
  const pick=form.elements.remindDay,period=form.elements.period
  let chosen=false;const sync=()=>{period.parentElement.hidden=['legacy','0'].includes(pick.value)}
  pick.onchange=()=>{chosen=true;sync()}
@@ -386,9 +628,6 @@ function details(id,bid){
  ${db.payments.filter(p=>p.loan===id).map(line).join('')}
  <button type="button" class="red" onclick="archive(${id})">Закрыть кредит</button>`)
 }
-function historySheet(){
- sheet('История оплат',db.loans.filter(l=>l.closed).map(l=>`<button type="button" class="link" onclick="archive(${l.id})">Из архива · ${nameOf(l)} ↗</button>`).join('')+(db.payments.map(line).join('')||'<p>Платежей пока нет</p>'))
-}
 function archive(id){
  const l=loan(id)
  sheet(l.closed?'Восстановить кредит?':'Закрыть кредит?',`<h3>${nameOf(l)}</h3><p>${l.closed?'Платежи и напоминания снова станут активны.':'Кредит уйдёт в архив. Напоминания отключатся, история расходов сохранится. Оплату нужно записать отдельно.'}</p>`,l.closed?'Восстановить':'В архив','archive',{loan:id})
@@ -397,6 +636,7 @@ function undo(id){
  const p=db.payments.find(p=>p.id===id)
  sheet('Отменить запись?',`<p>${nameOf(loan(p.loan))} · ${fmt(p.paid)} · ${money(p.amount,loan(p.loan).currency)}. Сумма будет удалена из истории, остаток взноса пересчитается.</p>`,'Удалить запись','undo',{loan:p.loan,payment:id},'Запись отменена')
 }
+initNav()
 api().then(render).catch(e=>{
  view.innerHTML=`<div class="empty"><h2>Вход через Telegram</h2><p>${esc(e.message)}</p><button class="secondary" onclick="location.reload()">Повторить</button></div>`
 })

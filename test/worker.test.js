@@ -118,3 +118,18 @@ test('Custom order, month-end and early next-month reminders',()=>{
  apply({action:'pay',loan:1,bill:3,paid:'2024-01-01',amount:loan.amount})
  assert.equal(at('2024-01-25').length,0)
 })
+
+test('Reminder page can change notification time without changing the instalments',()=>{
+  const s=empty(), today='2024-01-01'
+  change(s,{...loan,repeat:true,remindDay:17,period:'same'},today)
+  const bills=structuredClone(s.bills)
+  const {id,bank,title,total,currency,monthly,target}=s.loans[0]
+  change(s,{action:'edit',loan:id,bank,title,total,currency,remindDay:'25',
+    period:'previous',hour:'12',minute:'30',lead:0,resetReminder:false},today)
+  assert.deepEqual(s.bills,bills)
+  assert.equal(s.loans[0].monthly,monthly)
+  assert.equal(s.loans[0].target,target)
+  const at=minute=>notices(s,{today:'2024-01-25',hour:12,minute})
+  assert.equal(at(29).length,0)
+  assert.match(at(30)[0].text,/29.02.2024/)
+})
