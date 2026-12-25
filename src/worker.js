@@ -1,4 +1,4 @@
-import {BadRequest, check, change, clock, empty, notices} from './ledger.js'
+import {BadRequest, check, change, clock, extend, empty, notices} from './ledger.js'
 
 const bytes=s=>new TextEncoder().encode(s)
 const hex=buffer=>Array.from(new Uint8Array(buffer),b=>b.toString(16).padStart(2,'0')).join('')
@@ -81,7 +81,7 @@ async function webhook(env,update){
   await telegram(env.BOT_TOKEN,'setChatMenuButton',{
     chat_id:id,menu_button:{type:'web_app',...button(row.url)}
   })
-  await send(env,row,'Ваш личный график подключён. Добавьте кредит или отметьте взнос. Напоминания будут приходить сюда по времени Ташкента.')
+  await send(env,row,'Добавьте кредит или отметьте оплату. Напоминания приходят по времени Ташкента.')
 }
 
 async function api(env,request,x) {
@@ -91,9 +91,12 @@ async function api(env,request,x) {
   check(row,deny,403)
   const state=JSON.parse(row.ledger)
   const {today}=clock()
-  if(x.action){
-    check(row.rev===x.rev,conflict,409)
-    change(state,x,today)
+  if(x.action || extend(state,today)){
+    if(x.action){
+      check(row.rev===x.rev,conflict,409)
+      change(state,x,today)
+      extend(state,today)
+    }
     const ledger=JSON.stringify(state)
     check(bytes(ledger).length<1800000,'Достигнут предел размера личного журнала')
     // One conditional write for both the payment and the balance prevents duplicate submissions.
@@ -113,7 +116,16 @@ export async function scheduled(event,env) {
   if(!row) return
   const now=Date.now()
   const local=clock(now)
-  const pending=notices(JSON.parse(row.ledger),local)
+  const state=JSON.parse(row.ledger)
+  if(extend(state,local.today)){
+    const data=JSON.stringify(state)
+    if(bytes(data).length<1800000){
+      const saved=await db.prepare('UPDATE tracker SET ledger=?,rev=rev+1 WHERE id=1 AND rev=?').bind(data,row.rev).run()
+      if(!saved.meta.changes)return
+      row.rev++
+    }
+  }
+  const pending=notices(state,local)
   if(local.hour===0) await db.prepare('DELETE FROM delivered WHERE until<?').bind(now-370*86400000).run()
   if(!pending.length) return
   const delivered=new Set((await db.prepare('SELECT notice FROM delivered WHERE until>?')

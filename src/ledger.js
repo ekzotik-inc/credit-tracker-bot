@@ -8,7 +8,7 @@ export function check(condition, message='Проверьте введённые 
 // Asia/Tashkent is UTC+5, with no seasonal clock changes.
 export function clock(now=Date.now()) {
   const local = new Date(now + 5 * 3600000)
-  return {today: local.toISOString().slice(0,10), hour: local.getUTCHours()}
+  return {today: local.toISOString().slice(0,10), hour: local.getUTCHours(), minute:local.getUTCMinutes()}
 }
 export function empty() {
   return {loans:[], bills:[], payments:[], seq:0}
@@ -31,14 +31,15 @@ function details(x) {
   check(typeof x.bank==='string' && x.bank.trim() && x.bank.length<=60)
   check(typeof x.title==='string' && x.title.length<=60)
   check(['UZS','RUB','USD','KZT','KGS','EUR','BYN','UAH'].includes(x.currency))
-  return {bank:x.bank.trim(),title:x.title.trim(),currency:x.currency,total:amount(x.total),
-    lead:number(x.lead,-1,365),hour:number(x.hour,0,23)}
+  return {bank:x.bank.trim(),title:x.title.trim(),currency:x.currency,total:x.total?amount(x.total):null,
+    minute:number(x.minute??0,0,59),lead:number(x.lead,-1,365),hour:number(x.hour,0,23)}
 }
 function add(state,x) {
   const first=day(x.first)
   check(first<'2250-01-01')
   const count=number(x.count,1,600), target=number(x.day,1,31)
   const loan={id:++state.seq, ...details(x), closed:0}
+  if(x.repeat) Object.assign(loan,{target,monthly:amount(x.amount)})
   state.loans.push(loan)
   const [y,m]=first.split('-').map(Number)
   for(let i=0;i<count;i++){
@@ -47,6 +48,28 @@ function add(state,x) {
     const due=i===0?first:end.toISOString().slice(0,10)
     state.bills.push({id:++state.seq,loan:loan.id,due,amount:amount(x.amount),rest:amount(x.amount),reminder:null})
   }
+}
+function withDay(month,target){
+  const [y,m]=month.split('-').map(Number)
+  const end=new Date(Date.UTC(y,m,0))
+  end.setUTCDate(Math.min(target,end.getUTCDate()))
+  return end.toISOString().slice(0,10)
+}
+export function extend(state,today){
+  const horizon=Number(today.slice(0,4))*12+Number(today.slice(5,7))+12
+  const before=state.seq
+  for(const l of state.loans){
+    if(l.closed || !l.monthly) continue
+    const last=state.bills.filter(b=>b.loan===l.id).at(-1)
+    const [y,m]=last.due.split('-').map(Number)
+    for(let i=y*12+m;i<horizon;i++){
+      const due=withDay(new Date(Date.UTC(Math.floor(i/12),i%12,1)).toISOString().slice(0,7),l.target)
+      state.bills.push({id:++state.seq,loan:l.id,due,amount:l.monthly,rest:l.monthly,reminder:null})
+    }
+  }
+  if(before===state.seq)return false
+  state.bills.sort((a,b)=>a.due.localeCompare(b.due))
+  return true
 }
 export function change(state,x,today) {
   const loan=state.loans.find(l=>l.id===x.loan)
@@ -64,6 +87,16 @@ export function change(state,x,today) {
       if(x.action==='edit') {
         check(x.currency===loan.currency)
         Object.assign(loan,details(x))
+        if(x.monthly){
+          const target=number(x.day,1,31), monthly=amount(x.monthly)
+          if(loan.monthly) Object.assign(loan,{target,monthly})
+          for(const b of state.bills){
+            if(b.loan!==loan.id || b.due.slice(0,7)<today.slice(0,7) || b.rest!==b.amount) continue
+            if(x.resetDay) b.due=withDay(b.due.slice(0,7),target)
+            if(x.resetAmount) b.rest=b.amount=monthly
+            if(x.resetDay || x.resetReminder) b.reminder=null
+          }
+        }
       } else {
         const id=number(x.bill,0,state.seq)
         const bill=state.bills.find(b=>b.id===id && b.loan===loan.id)
@@ -84,7 +117,9 @@ export function change(state,x,today) {
             check(sum<=bill.rest,'Сумма больше остатка взноса. Запишите разницу отдельно')
             bill.rest-=sum
           }
-          state.payments.push({id:++state.seq,loan:loan.id,bill:id||null,paid,
+          const time=x.time||''
+          check(!time || /^([01]\d|2[0-3]):[0-5]\d$/.test(time))
+          state.payments.push({time,id:++state.seq,loan:loan.id,bill:id||null,paid,
             amount:sum,note:String(x.note||'').slice(0,160)})
           state.payments.sort((a,b)=>b.paid.localeCompare(a.paid)||b.id-a.id)
         } else check(false)
@@ -97,12 +132,12 @@ export function change(state,x,today) {
   }
 }
 
-export function notices(state,{today,hour}) {
+export function notices(state,{today,hour,minute=0}) {
   const loans=new Map(state.loans.map(l=>[l.id,l]))
   const result=[]
   for(const bill of state.bills){
     const l=loans.get(bill.loan)
-    if(l.closed || !bill.rest || hour<l.hour || (l.lead<0 && !bill.reminder)) continue
+    if(l.closed || !bill.rest || hour*60+minute<l.hour*60+(l.minute||0) || (l.lead<0 && !bill.reminder)) continue
     const start=bill.reminder || new Date(Date.parse(bill.due)-l.lead*86400000).toISOString().slice(0,10)
     if(start>today) continue
     const label=bill.due<today?'Срок прошёл':bill.due===today?'Сегодня срок оплаты':'Скоро платёж'

@@ -23,7 +23,7 @@ test('Telegram signature and expiry',async()=>{
 test('Tashkent, leap year, early and partial payments, custom reminders',()=>{
   const s=empty()
   const apply=x=>change(s,x,'2024-01-15')
-  assert.deepEqual(clock(Date.parse('2024-01-31T19:00Z')),{today:'2024-02-01',hour:0})
+  assert.deepEqual(clock(Date.parse('2024-01-31T19:00Z')),{today:'2024-02-01',hour:0,minute:0})
   apply(loan)
   assert.deepEqual(s.bills.map(b=>b.due),['2024-01-31','2024-02-29','2024-03-31'])
   const pay={action:'pay',bill:3,loan:1,paid:'2024-01-15',amount:10000000}
@@ -38,7 +38,7 @@ test('Tashkent, leap year, early and partial payments, custom reminders',()=>{
   apply({...pay,bill:'0'})
   assert.equal(s.bills[1].rest,15000000)
   apply({action:'adjust',loan:1,bill:2,due:'2024-01-31',amount:100000,reminder:'2024-01-13'})
-  assert.equal(notices(s,{today:'2024-01-13',hour:0}).length,1)
+  assert.equal(notices(s,{today:'2024-01-13',hour:0,minute:0}).length,1)
   apply({action:'archive',loan:1})
   assert.equal(notices(s,{today:'2024-03-31',hour:12}).length,0)
 })
@@ -81,4 +81,23 @@ test('Worker, D1, single-use link, concurrent payments, cron deduplication',asyn
   assert.equal(sent.length,2)
   assert.match(sent[1].body.text,/29.02.2024/)
   assert.doesNotMatch(sent[1].body.text,/31.01.2024/)
+})
+
+test('Recurring instalments, February, reminder time and early payment',async()=>{
+  const {extend}=await import('../src/ledger.js')
+  const s=empty()
+  change(s,{...loan,first:'2026-12-31',repeat:true,count:1,minute:30,hour:9,lead:0,total:null},'2026-12-01')
+  assert.equal(extend(s,'2026-12-01'),true)
+  assert.equal(extend(s,'2026-12-01'),false)
+  assert.equal(s.bills[2].due,'2027-02-28')
+  assert.equal(s.bills[3].due,'2027-03-31')
+  assert.equal(notices(s,{today:'2026-12-31',hour:9,minute:29}).length,0)
+  assert.equal(notices(s,{today:'2026-12-31',hour:9,minute:30}).length,1)
+  const pay={action:'pay',loan:1,bill:s.bills[1].id,amount:loan.amount,paid:'2026-12-20',time:'12:45'}
+  change(s,pay,'2026-12-21')
+  assert.equal(s.payments[0].time,pay.time)
+  assert.equal(s.bills[1].rest,0)
+  assert.equal(s.bills[0].rest,loan.amount)
+  change(s,{action:'undo',loan:1,payment:s.payments[0].id},'2026-12-21')
+  assert.equal(s.bills[1].rest,loan.amount)
 })
