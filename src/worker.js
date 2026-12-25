@@ -1,4 +1,4 @@
-import {BadRequest, check, change, clock, extend, empty, notices} from './ledger.js'
+import {BadRequest, check, change, clock, extend, empty, reminderDate, notices} from './ledger.js'
 
 const bytes=s=>new TextEncoder().encode(s)
 const hex=buffer=>Array.from(new Uint8Array(buffer),b=>b.toString(16).padStart(2,'0')).join('')
@@ -105,6 +105,8 @@ async function api(env,request,x) {
     check(saved.meta.changes===1,conflict,409)
     row.rev++
   }
+  const loans=new Map(state.loans.map(l=>[l.id,l]))
+  for(const b of state.bills)b.notify=reminderDate(b,loans.get(b.loan))
   return json({...state,rev:row.rev,today,zone:'Asia/Tashkent'})
 }
 

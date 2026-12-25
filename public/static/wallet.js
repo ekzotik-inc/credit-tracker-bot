@@ -109,7 +109,13 @@ function sheet(title,content,button,action,params={},message='Сохранено
  }
  if(data.clock){[data.hour,data.minute]=data.clock.split(":")}
  if(action==="add"){data.day=Number(data.first.slice(-2));data.repeat=true;data.count=1}
- if(action==="edit"){data.monthly=data.amount;data.resetDay=Number(data.day)!==params.oldDay;data.resetAmount=data.amount!==params.oldAmount;data.resetReminder=Number(data.lead)!==loan(params.loan).lead}
+ if(action==="edit"){data.monthly=data.amount;data.resetDay=Number(data.day)!==params.oldDay;data.resetAmount=data.amount!==params.oldAmount}
+ if(action==='add'||action==='edit'){
+   if(data.remindDay==='legacy'){delete data.remindDay;data.lead=loan(params.loan).lead}
+   else data.lead=Number(data.remindDay)?0:-1
+   data.resetReminder=false
+ }
+ if(action==='reorder')data.order=Array.from(form.querySelectorAll('[data-sort]'),el=>Number(el.dataset.sort))
  await api({action,...params,...data})
  if(action==='add'){currency=data.currency;month=data.first.slice(0,7);tab=0}
  if(action==='adjust')month=data.due.slice(0,7)
@@ -137,6 +143,7 @@ const bill=id=>db.bills.find(b=>b.id===id)
 const payDate=p=>fmt(p.paid)+(p.time?' · '+p.time:'')
 const nextMonth=m=>new Date(Date.UTC(+m.slice(0,4),+m.slice(5),1)).toISOString().slice(0,7)
 function reminder(b,l){
+ if(l.remindDay!=null)return b.notify?dateLabel(b.notify)+' · '+pad(l.hour)+':'+pad(l.minute||0):'Выключено'
  if(!b.reminder && l.lead<0)return 'Выключено'
  const start=b.reminder||new Date(Date.parse(b.due)-l.lead*86400000).toISOString().slice(0,10)
  return dateLabel(start<db.today && b.due>=db.today?b.due:start)+' · '+pad(l.hour)+':'+pad(l.minute||0)
@@ -158,6 +165,36 @@ function card(l,b){
  ${done?next?`<button class="future ${next.rest?'':'paid'}" onclick="move(1)">${monthLabel(nextMonth(month))} ${next.rest?'· Не оплачено':'✓ Оплачено'}</button>`:'':`<button class="pay" onclick="pay(${b.id})">${p?'Осталось '+money(b.rest):'Я оплатил'}</button>`}</div>`:`<small>${status} за этот месяц</small>`}
  </article>`
 }
+function sortLoans(){
+ const visible=new Set([...view.querySelectorAll('article[data-loan]')].map(el=>Number(el.dataset.loan)))
+ const all=[...Array.from(visible,loan),...db.loans.filter(l=>!l.closed&&!visible.has(l.id)),...db.loans.filter(l=>l.closed)]
+ sheet('Порядок кредитов', '<div class="sortlist">'+all.map(l=>`<div class="sortrow" data-sort="${l.id}" ${l.closed?'hidden':''}>
+ <div class="grow"><strong>${nameOf(l)}</strong><small>${l.currency}</small></div>
+ <button type="button" aria-label="Вверх" onclick="shiftLoan(this,-1)">${icon('prev')}</button>
+ <button type="button" aria-label="Вниз" onclick="shiftLoan(this,1)">${icon('next')}</button></div>`).join('')+'</div>',
+ 'Сохранить порядок','reorder',{},'Порядок сохранён')
+ sortButtons()
+}
+function sortButtons(){
+ const rows=form.querySelectorAll('.sortrow:not([hidden])')
+ rows.forEach((r,i)=>{
+   r.children[1].disabled=i===0
+   r.children[2].disabled=i===rows.length-1
+ })
+}
+function shiftLoan(button,dir){
+ if(busy)return
+ const row=button.closest('.sortrow')
+ const other=dir<0?row.previousElementSibling:row.nextElementSibling
+ if(!other||other.hidden)return
+ const old=row.offsetTop,adjacent=other.offsetTop
+ if(dir<0)other.before(row)
+ else other.after(row)
+ sortButtons()
+ enter(row,old-row.offsetTop)
+ enter(other,adjacent-other.offsetTop)
+ row.scrollIntoView({block:'nearest'})
+}
 function render(action,id){
  const active=db.loans.filter(l=>!l.closed)
  const cs=[...new Set(active.map(l=>l.currency))]
@@ -173,9 +210,9 @@ function render(action,id){
  <div class="caption">Осталось внести</div><div class="big">${money(left)}</div>
  <div class="sub">Всего за месяц · ${money(sum(due))}</div></section>
  ${cs.length>1?cs.map(c=>`<button class="chip ${currency===c?'on':''}" onclick="currency='${c}';render()">${c}</button>`).join(''):''}
- <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2><button class="link" onclick="edit()">${icon('plus')} Добавить</button></div>
+ <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2><div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">↕ Порядок</button>':''}<button class="link" onclick="edit()">${icon('plus')} Добавить</button></div></div>
  ${prev?`<button class="red" onclick="month='${prev.due.slice(0,7)}';render()">Просрочено · ${fmt(prev.due)} →</button>`:''}
- ${due.map(b=>card(loan(b.loan),b)).join('')+other.map(l=>card(l)).join('')||'<div class="empty">'+icon('wallet')+'<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>'}
+ ${(db.sorted?list.map(l=>{const rows=due.filter(b=>b.loan===l.id);return rows.length?rows.map(b=>card(l,b)).join(''):card(l)}).join(''):due.map(b=>card(loan(b.loan),b)).join('')+other.map(l=>card(l)).join(''))||'<div class="empty">'+icon('wallet')+'<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>'}
  ${db.payments.length||db.loans.some(l=>l.closed)?'<button class="history" onclick="historySheet()">История оплат и архив →</button>':''}`
  transition(action,id)
 }
@@ -188,9 +225,17 @@ function edit(id){
  `<div class="pair">${amount('Платёж в месяц','amount',monthly)}${id?'<b>'+l.currency+'</b>':select('Валюта','currency',currencies.map(c=>opt(c,c,c===currency)).join(''))}</div>`+
  field('Сумма кредита · необязательно','total',decimal(l.total),'text','inputmode="decimal"')+
  (id?field('Число платежа каждый месяц','day',day,'number','required min="1" max="31"'):field('Дата первого платежа','first',db.today,'date',`required min="${db.today.slice(0,7)}-01"`))+
- `<div class="pair">${select('Напомнить','lead',[...new Set([0,1,2,3,5,7,10,14,30,l.lead??0,-1])].map(n=>opt(n,n<0?'Выключить':n?'За '+n+' дн.':'В день оплаты',n===(l.lead??0))).join(''))}${field('Ташкент','clock',pad(l.hour??10)+':'+pad(l.minute||0),'time','required step="600"')}</div>`+
- '<p>Время с шагом 10 минут. Дату напоминания можно менять отдельно на карточке.</p>',
+ `<div class="pair">${select('Каждый месяц','remindDay',
+ (id&&l.remindDay==null?opt('legacy',l.lead<0?'Выключено':l.lead?'Как раньше · за '+l.lead+' дн.':'В день оплаты',true):'')+
+ Array.from({length:31},(_,i)=>opt(i+1,(i+1)+' числа',i+1===(l.remindDay??Number(db.today.slice(-2)))&&!id||l.remindDay===i+1)).join('')+opt(0,'Выключить',l.remindDay===0))}${field('Ташкент','clock',pad(l.hour??10)+':'+pad(l.minute||0),'time','required step="600"')}</div>`+
+ select('За какой месяц напомнить','period',opt('same','За текущий месяц',!l.previous)+opt('previous','За следующий месяц',l.previous))+
+ '<p>Одно уведомление в выбранное число. Если такого дня нет — в последний день месяца. Время с шагом 10 минут.</p>',
  'Сохранить',id?'edit':'add',id?{loan:id,currency:l.currency,oldDay:day,oldAmount:monthly}:{})
+ const pick=form.elements.remindDay,period=form.elements.period
+ let chosen=false;const sync=()=>{period.parentElement.hidden=['legacy','0'].includes(pick.value)}
+ pick.onchange=()=>{chosen=true;sync()}
+ if(!id)form.elements.first.onchange=e=>{if(!chosen&&e.target.value)pick.value=String(Number(e.target.value.slice(-2)));sync()}
+ sync()
 }
 function pay(id){
  const b=bill(id),l=loan(b.loan)

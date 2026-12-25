@@ -31,7 +31,10 @@ function details(x) {
   check(typeof x.bank==='string' && x.bank.trim() && x.bank.length<=60)
   check(typeof x.title==='string' && x.title.length<=60)
   check(['UZS','RUB','USD','KZT','KGS','EUR','BYN','UAH'].includes(x.currency))
-  return {bank:x.bank.trim(),title:x.title.trim(),currency:x.currency,total:x.total?amount(x.total):null,
+  const rule=x.remindDay==null?{}:{
+    remindDay:number(x.remindDay,0,31),previous:x.period==='previous'
+  }
+  return {...rule,bank:x.bank.trim(),title:x.title.trim(),currency:x.currency,total:x.total?amount(x.total):null,
     minute:number(x.minute??0,0,59),lead:number(x.lead,-1,365),hour:number(x.hour,0,23)}
 }
 function add(state,x) {
@@ -73,6 +76,15 @@ export function extend(state,today){
 }
 export function change(state,x,today) {
   const loan=state.loans.find(l=>l.id===x.loan)
+  if(x.action==='reorder'){
+    const ids=x.order
+    check(Array.isArray(ids) && ids.length===state.loans.length && new Set(ids).size===ids.length &&
+      state.loans.every(l=>ids.includes(l.id)),'Обновите список кредитов')
+    const loans=new Map(state.loans.map(l=>[l.id,l]))
+    state.loans=ids.map(id=>loans.get(id))
+    state.sorted=true
+    return
+  }
   if(x.action==='add') add(state,x)
   else {
     check(loan,'Кредит не найден')
@@ -86,6 +98,9 @@ export function change(state,x,today) {
       check(!loan.closed,'Кредит в архиве')
       if(x.action==='edit') {
         check(x.currency===loan.currency)
+        if(x.remindDay!=null && (Number(x.remindDay)!==loan.remindDay || (x.period==='previous')!==loan.previous)){
+          for(const b of state.bills) if(b.loan===loan.id && b.rest) b.reminder=null
+        }
         Object.assign(loan,details(x))
         if(x.monthly){
           const target=number(x.day,1,31), monthly=amount(x.monthly)
@@ -132,14 +147,25 @@ export function change(state,x,today) {
   }
 }
 
+export function reminderDate(b,l){
+  if(b.reminder)return b.reminder
+  if(l.remindDay===0)return null
+  if(l.remindDay){
+    const [y,m]=b.due.split('-').map(Number)
+    const period=new Date(Date.UTC(y,m-(l.previous?2:1),1)).toISOString().slice(0,7)
+    return withDay(period,l.remindDay)
+  }
+  return l.lead<0?null:new Date(Date.parse(b.due)-l.lead*86400000).toISOString().slice(0,10)
+}
+
 export function notices(state,{today,hour,minute=0}) {
   const loans=new Map(state.loans.map(l=>[l.id,l]))
   const result=[]
   for(const bill of state.bills){
     const l=loans.get(bill.loan)
-    if(l.closed || !bill.rest || hour*60+minute<l.hour*60+(l.minute||0) || (l.lead<0 && !bill.reminder)) continue
-    const start=bill.reminder || new Date(Date.parse(bill.due)-l.lead*86400000).toISOString().slice(0,10)
-    if(start>today) continue
+    if(l.closed || !bill.rest || hour*60+minute<l.hour*60+(l.minute||0)) continue
+    const start=reminderDate(bill,l)
+    if(!start || (l.remindDay!=null ? start!==today : start>today))continue
     const label=bill.due<today?'Срок прошёл':bill.due===today?'Сегодня срок оплаты':'Скоро платёж'
     const value=(bill.rest/100).toLocaleString('ru-RU',{maximumFractionDigits:2})
     result.push({
