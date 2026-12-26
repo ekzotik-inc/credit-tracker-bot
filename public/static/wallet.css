@@ -348,3 +348,26 @@ form .example,form .remind-info{line-height:1.6}
 @media(max-width:345px){
  .badge.app-logo{width:26px;height:26px}
 }
+
+/* Report preview */
+.badge.app-logo.wide-logo{object-fit:contain;background:white}
+.report-summary{padding:16px 18px;border-radius:16px;background:linear-gradient(115deg,#25557c,#1e4468);box-shadow:inset 0 1px #ffffff1c}
+.report-summary strong{display:block;font-size:clamp(21px,6vw,27px);margin:3px 0}
+.report-summary small,.report-list small{display:block;font-size:12px;color:var(--muted)}
+.report-list{margin:14px 0;border-radius:16px;background:var(--panel);padding:0 14px}
+.import-item{padding:14px 0 6px}
+.import-item+.import-item{border-top:1px solid var(--line)}
+.import-item .row{gap:10px;align-items:center}
+.import-item .grow{flex:1}
+.report-logo{flex:none}
+.report-value{font-size:13px;font-weight:600;max-width:43%;text-align:right;color:var(--mint)}
+.import-item summary{padding:11px 0;cursor:pointer;font-size:12px;color:var(--blue)}
+.import-item details[open]{padding-bottom:8px}
+.import-item details[open] summary{color:#ffdebe}
+.import-item summary:focus-visible{outline:2px solid var(--blue)}
+.cancel-report{justify-content:center}
+@media(max-width:355px){
+ .report-list{padding:0 10px}
+ .import-item .row{gap:7px}
+ .report-value{font-size:12px}
+}

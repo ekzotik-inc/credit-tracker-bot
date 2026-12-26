@@ -395,6 +395,7 @@ function sheet(title,content,button,action,params={},message='Сохранено
  }
  if(action==='reorder')data.order=Array.from(form.querySelectorAll('[data-sort]'),el=>Number(el.dataset.sort))
  await api({action,...params,...data})
+ if(action==='importReport'){currency='UZS';month=nextMonth(db.today.slice(0,7));stripStart=null}
  if(action==='add'){currency=data.currency;month=data.firstMonth}
  if(action==='restorePrevious'){showArchive=false;historyMonth=''}
  if(action==='pay'&&Number(data.bill)){month=db.bills.find(b=>b.id===Number(data.bill)).due.slice(0,7)}
@@ -446,9 +447,89 @@ function loanIcon(l){
 }
 function brandBadge(l){
  const id=appIcons.get(l.bank.trim().toLowerCase())
- return id?`<img class="badge app-logo" width="37" height="37" src="/static/apps/${id}.jpg" alt="">`:
+ return id?`<img class="badge app-logo ${id==='saderat'?'wide-logo':''}" width="37" height="37" src="/static/apps/${id}.${id==='saderat'?'png':'jpg'}" alt="">`:
    `<span class="badge">${icon(loanIcon(l))}</span>`
 }
+const importTicket=new URLSearchParams(location.search).get('import')
+function reportRequest(action){
+ return fetch('/api',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Telegram':tg?.initData||''},
+   body:JSON.stringify({action,ticket:importTicket})})
+}
+async function openReport(){
+ sheet('Импорт кредитов','<p role="status">Сверяю договоры и суммы…</p>')
+ try{
+   const r=await reportRequest('downloadReport')
+   if(!r.ok)throw Error((await r.json()).detail)
+   const file=await r.arrayBuffer()
+   if(file.byteLength>4194304)throw Error('Файл больше 4 МБ.')
+   const html=new TextDecoder().decode(file)
+   const parsed=await creditReport.readReport(html,db.salt)
+   if(!modal.open||closing)return
+   if(db.imported&&db.imported>parsed.asOf)throw Error('У вас уже есть более свежий отчёт.')
+   previewReport(parsed)
+ }catch(e){
+   if(modal.open)sheet('Импорт не выполнен','<p>'+esc(e.message)+'</p><p>Ваши кредиты остались без изменений.</p>')
+ }
+}
+function previewReport({asOf,plans,first}){
+ const period=nextMonth(db.today.slice(0,7))
+ const title=fullMonth(period)
+ const forecast=plans.reduce((n,p)=>n+(p.amounts[period]||0),0)
+ const variable=plans.filter(p=>p.statement).length
+ const options=creditApps.map(([name])=>'<option>'+esc(name)+'</option>').join('')
+ const rows=plans.map((p,i)=>{
+   const amount=p.amounts[period]
+   const label=amount?money(amount,'UZS'):p.statement?'По выписке':'Нет взноса'
+   const prior=db.loans.find(l=>l.contract===p.contract)
+   if(prior)p.bank=prior.bank
+   return `<div class="import-item">
+    <div class="row"><span class="report-logo">${brandBadge(p)}</span>
+     <div class="grow"><b>${esc(p.bank)}</b><small>${esc(p.title)}</small></div>
+     <span class="report-value">${label}</span>
+    </div>
+    <details ${p.review&&!prior?'open':''}><summary>${p.review&&!prior?'Проверьте приложение':'Детали и приложение'}</summary>
+     <small>${esc(p.source)}</small>
+     <small>Остаток · ${money(p.balance,'UZS')}</small>
+     <select aria-label="Приложение для договора ${i+1}" data-app="${i}">
+      <option value="">${esc(p.bank)}</option>${options}
+     </select>
+    </details>
+   </div>`
+ }).join('')
+ const report={asOf,first,plans:plans.map(({bank,title,contract,through,total,balance,amounts})=>
+    ({bank,title,contract,through,total,balance,amounts}))}
+ sheet('Импорт кредитов',`
+   <div class="report-summary"><small>Отчёт от ${fmt(asOf)} · Договоров ${plans.length}</small>
+    <strong>${money(forecast,'UZS')}</strong>
+    <small>Прогноз на ${title.toLowerCase()}${variable?' · Без суммы — '+variable:''}</small>
+   </div>
+   <p>Проверьте суммы за ${title.toLowerCase()}. Нажмите на детали, чтобы выбрать другое приложение.</p>
+   <div class="report-list">${rows}</div>
+   <p>Совпавшие договоры обновятся, остальные останутся в списке. Оплаты и напоминания сохранятся. Для новых кредитов напоминания можно включить позже.</p>
+   <p>В базу бота сохранятся данные кредитов и платежей. Администратор имеет доступ к базе. Исходный файл останется в чате Telegram.</p>
+   <button class="link full cancel-report" type="button">Отменить импорт</button>`,
+   'Сохранить кредиты','importReport',{ticket:importTicket,report},'Кредиты сохранены')
+ for(const el of form.querySelectorAll('[data-app]')){
+   el.onchange=()=>{
+     const i=Number(el.dataset.app),p=report.plans[i]
+     p.bank=el.value||plans[i].bank
+     const row=el.closest('.import-item')
+     row.querySelector('.report-logo').innerHTML=brandBadge(p)
+     row.querySelector('b').textContent=p.bank
+   }
+ }
+ form.querySelector('.cancel-report').onclick=async()=>{
+   if(busy)return
+   busy=true
+   try{
+     const r=await reportRequest('cancelReport')
+     if(!r.ok)throw Error()
+     await dismiss()
+   }catch{form.querySelector('[role=alert]').textContent='Не удалось закрыть ссылку. Попробуйте ещё раз.'}
+   finally{busy=false}
+ }
+}
+
 function statement(id){
  const l=loan(id)
  sheet('За '+fullMonth(month).toLowerCase(),`<h3>${nameOf(l)}</h3>`+
@@ -726,8 +807,8 @@ function loansPage(){
  <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2>
  <div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">'+icon('sort')+' Порядок</button>':''}
  <button class="add primary" aria-label="Добавить кредит" onclick="edit()">${icon('plus')}</button></div></div>
- ${db.imported?`<p class="plan-hint">Прогноз от ${fmt(db.imported)}${openCards?' · Карт без суммы — '+openCards:''}</p>`:''}
- <div class="cards">${rows.join('')||`<div class="empty">${icon('wallet')}<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>`}</div>
+ ${db.imported?`<p class="plan-hint">Прогноз от ${fmt(db.imported)}${openCards?' · Без суммы — '+openCards:''}</p>`:''}
+ <div class="cards">${rows.join('')||`<div class="empty">${icon('wallet')}<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button><p>Или отправьте боту в личный чат кредитный отчёт в формате HTML.</p></div>`}</div>
  </section>
 `
 }
@@ -748,7 +829,7 @@ function edit(id){
  field('Банк','bank',l.bank,'text','required maxlength="60" placeholder="Например, Kapitalbank"')+
  field('Название · необязательно','title',l.title,'text','maxlength="60" placeholder="Например, автомобиль"')+
  (l.asOf?'':`<div class="pair">${amount('Платёж в месяц','amount',monthly)}${id?'<b>'+l.currency+'</b>':select('Валюта','currency',currencies.map(c=>opt(c,c,c===currency)).join(''))}</div>`)+
- field(l.statement?'Лимит карты':'Сумма кредита · необязательно','total',decimal(l.total),'text','inputmode="decimal"')+
+ field(l.statement&&/карт/i.test(l.title)?'Лимит карты':'Сумма кредита · необязательно','total',decimal(l.total),'text','inputmode="decimal"')+
  (id?'':select('Первый месяц учёта','firstMonth',monthOptions()))+
  reminderFields(l),
  'Сохранить',id?'edit':'add',id?{loan:id,currency:l.currency,oldAmount:monthly}:{})
@@ -851,7 +932,7 @@ function details(id,bid){
  const report=l.asOf?`<div class="entry">
   <small>Остаток по отчёту на ${fmt(l.asOf)}</small>
   <b>${money(l.balance,l.currency)}</b>
-  <small>${l.statement?'Лимит карты':'Сумма договора'} · ${money(l.total,l.currency)}</small>
+  <small>${l.statement&&/карт/i.test(l.title)?'Лимит карты':'Сумма договора'} · ${money(l.total,l.currency)}</small>
   <small>До ${fullMonth(l.through).toLowerCase()}</small>
  </div><p>${l.statement?'Сумму платежа укажите по выписке за каждый месяц.':'Взносы рассчитаны по прогнозу из отчёта. Точную сумму проверьте в приложении.'}</p>`:''
  sheet('Кредит',`<h3>${nameOf(l)}</h3>${report}<button type="button" class="primary full" onclick="edit(${id})">Изменить кредит</button>
@@ -870,6 +951,7 @@ function undo(id){
 initNav()
 api().then(()=>{
  render()
+ if(importTicket)openReport()
  updateWeather()
  setInterval(updateWeather,600000)
  document.addEventListener('visibilitychange',updateWeather)

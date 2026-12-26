@@ -66,7 +66,7 @@ test('Worker, D1, single-use link, concurrent payments, cron deduplication',asyn
   assert.equal((await start(124,'invalid')).status,403)
   assert.equal((await start(123,secret)).status,200)
   await start(124,secret)
-  assert.equal((await api({},124)).status,403)
+  assert.deepEqual((await (await api({},124)).json()).loans,[])
   const today=clock().today
   const firstMonth=today.slice(0,7)
   const current={...loan,firstMonth,remindDay:Number(today.slice(8)),period:'same'}
@@ -82,9 +82,9 @@ test('Worker, D1, single-use link, concurrent payments, cron deduplication',asyn
   await worker.scheduled({cron:'*/10 * * * *'})
   await worker.scheduled({cron:'*/10 * * * *'})
   const sent=calls.filter(c=>c.method==='sendMessage')
-  assert.equal(sent.length,2)
-  assert.match(sent[1].body.text,/Другой/)
-  assert.doesNotMatch(sent[1].body.text,/Банк/)
+  assert.equal(sent.length,3)
+  assert.match(sent[2].body.text,/Другой/)
+  assert.doesNotMatch(sent[2].body.text,/Банк/)
 })
 
 test('Recurring instalments, February, reminder time and early payment',async()=>{
@@ -180,4 +180,93 @@ test('One-off reminders can be set before or after the old due day, muted or res
   apply({...once,reminder:'2024-01-15'})
   apply({action:'pay',loan:1,bill:3,month:'2024-02',amount:loan.amount})
   assert.equal(at('2024-01-15').length,0)
+})
+
+test('Private document, account isolation, atomic import, reimport and per-user restore',async t=>{
+ const out=[]
+ const mf=new Miniflare({modules:true,modulesRules:[{type:'ESModule',include:['**/*.js']}],scriptPath:'src/worker.js',compatibilityDate:'2025-10-01',
+    d1Databases:['DB'],bindings:{BOT_TOKEN:token},cf:false,
+    outboundService:async req=>{
+      if(req.url.includes('/file/'))return new Response('demo report')
+      const method=req.url.split('/').at(-1)
+      const body=await req.json()
+      if(method==='sendMessage')out.push(body)
+      return Response.json({ok:true,result:method==='getFile'?{file_path:'documents/file_1.html',file_size:11}:true})
+    }})
+ t.after(()=>mf.dispose())
+ const db=await mf.getD1Database('DB')
+ const legacy=empty()
+ const today=clock().today
+ const recurring={...loan,firstMonth:today.slice(0,7),remindDay:Number(today.slice(8)),period:'same'}
+ change(legacy,recurring,today)
+ extend(legacy,today)
+ await db.prepare('CREATE TABLE tracker(id INTEGER PRIMARY KEY,owner INTEGER,url TEXT,rev INTEGER,ledger TEXT)').run()
+ await db.prepare('INSERT INTO tracker VALUES(1,123,?,7,?)').bind('https://example.workers.dev',JSON.stringify(legacy)).run()
+ const post=(path,data,headers)=>mf.dispatchFetch('https://example.workers.dev/'+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(data)})
+ const api=(id,data={})=>post('api',data,{'X-Telegram':signed(id)})
+ const {createHash}=await import('node:crypto')
+ const secret=createHash('sha256').update('credit-tracker-webhook:'+token).digest('hex')
+ const upload=(message_id,type='private',file_name='report.html')=>post('telegram',{message:{message_id,
+  chat:{id:321,type},from:{id:321},document:{file_name,file_size:11,file_id:'sample'}}},{'X-Telegram-Bot-Api-Secret-Token':secret})
+ assert.equal((await (await api(123)).json()).rev,7)
+ assert.equal((await api(321)).status,403)
+ await upload(1,'group')
+ assert.equal(out.length,0)
+ await upload(2,'private','foo.pdf')
+ assert.match(out.at(-1).text,/html/)
+ const issue=async n=>{
+  assert.equal((await upload(n)).status,200)
+  const ticket=new URL(out.at(-1).reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('import')
+  assert.ok(ticket)
+  return ticket
+ }
+ const ticket=await issue(3)
+ const get={action:'downloadReport',ticket}
+ assert.equal((await api(123,get)).status,410)
+ const raw=await api(321,get)
+ if(!raw.ok)assert.fail(await raw.text())
+ assert.equal(raw.headers.get('content-type'),'application/octet-stream')
+ assert.equal(await raw.text(),'demo report')
+ const r=await (await api(321,recurring)).json()
+ assert.equal(r.loans.length,1)
+ const run=await mf.getWorker()
+ await run.scheduled({cron:'*/10 * * * *'})
+ await run.scheduled({cron:'*/10 * * * *'})
+ assert.deepEqual(out.filter(x=>x.text.startsWith('Напоминание')).map(x=>x.chat_id).sort(),[123,321])
+ const report={asOf:'2024-01-01',plans:[{contract:'b'.repeat(64),bank:'OFB',title:'Demo',total:40000,balance:6000,through:'2025-05',amounts:{'2025-01':6000}}]}
+ const confirm={action:'importReport',ticket,report,rev:(await (await api(321)).json()).rev}
+ assert.equal((await api(123,{...confirm,rev:(await (await api(123)).json()).rev})).status,410)
+ const response=await api(321,confirm)
+ const added=await response.json()
+ assert.equal(response.status,200,added.detail)
+ assert.equal(added.loans.length,2)
+ assert.equal((await api(321,get)).status,410)
+ assert.equal((await api(321,confirm)).status,409)
+ const bill=added.bills.find(b=>b.amount===6000)
+ const paid=await (await api(321,{action:'pay',rev:added.rev,loan:bill.loan,bill:bill.id,month:'2025-01',amount:6000})).json()
+ const again=await (await api(321,{...confirm,ticket:await issue(4),rev:paid.rev})).json()
+ assert.equal(again.loans.length,2)
+ assert.equal(again.payments.length,1)
+ const restore=rev=>api(321,{action:'restorePrevious',rev}).then(r=>r.json())
+ const previous=await restore(again.rev)
+ assert.equal((await restore(previous.rev)).loans.length,1)
+ assert.equal((await (await api(123)).json()).loans.length,1)
+ const stale=await issue(5)
+ const fresh=await issue(6)
+ assert.equal((await api(321,{...get,ticket:stale})).status,410)
+ assert.equal((await api(321,{action:'cancelReport',ticket:fresh})).status,200)
+ assert.equal((await api(321,{...get,ticket:fresh})).status,410)
+})
+
+test('Independent launch signature verifies bot identity and signed fields',async()=>{
+ const {telegramProof}=await import('../src/worker.js')
+ const {generateKeyPairSync,sign}=await import('node:crypto')
+ const pair=generateKeyPairSync('ed25519')
+ const pub=pair.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('hex')
+ const params=new URLSearchParams('user=test&auth_date=1&hash=ignored')
+ params.set('signature',sign(null,Buffer.from('42:WebAppData\nauth_date=1\nuser=test'),pair.privateKey).toString('base64url'))
+ assert.ok(await telegramProof(params,'42',pub))
+ assert.ok(!await telegramProof(params,'41',pub))
+ params.set('user','other')
+ assert.ok(!await telegramProof(params,'42',pub))
 })

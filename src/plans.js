@@ -1,3 +1,4 @@
+import {nextWake} from './journals.js'
 import {check,empty} from './ledger.js'
 
 const monthOf=b=>b.due.slice(0,7)
@@ -8,11 +9,21 @@ const money=n=>Number.isSafeInteger(n)&&n>0&&n<=1e14
 // also have distinct monthly amounts, independent of their display order.
 function matchPrevious(state,plans){
   const candidates=new Map()
+  const matchedIds=new Set(state.loans.map(l=>l.contract).filter(Boolean))
+  const remaining=plans.filter(p=>!matchedIds.has(p.contract))
   for(const l of state.loans){
-    if(l.closed || l.currency!=='UZS')continue
+    if(l.currency!=='UZS')continue
+    if(l.contract){
+      const exact=plans.find(p=>p.contract===l.contract)
+      if(exact)candidates.set(exact,l)
+      continue
+    }
+    if(l.closed)continue
     const amount=l.monthly||state.bills.find(b=>b.loan===l.id)?.amount
-    const options=plans.filter(p=>[p.bank,...p.aliases].some(a=>norm(a)===norm(l.bank)))
-    const near=options.filter(p=>{
+    const options=remaining.filter(p=>[p.bank,...p.aliases].some(a=>norm(a)===norm(l.bank)))
+    const same=options.filter(p=>l.asOf&&p.total===l.total&&p.through===l.through&&p.statement===l.statement)
+    const near=same.length===1?same:options.filter(p=>{
+      if(l.asOf)return false
       const ref=p.reference
       return ref&&amount&&Math.abs(amount-ref)/ref<=0.16
     })
@@ -24,7 +35,7 @@ function matchPrevious(state,plans){
   return candidates
 }
 
-export function replacePlan(old,manifest){
+export function replacePlan(old,manifest,merge=false){
   const {asOf,plans}=manifest
   const state={...empty(),seq:old.seq,sorted:true,imported:asOf}
   const matches=matchPrevious(old,plans)
@@ -32,14 +43,17 @@ export function replacePlan(old,manifest){
     const rank=p=>matches.get(p)?old.loans.indexOf(matches.get(p)):Infinity
     return rank(a)-rank(b)
   })
-  const keep=new Set(old.loans.filter(l=>l.closed).map(l=>l.id))
+  const matched=new Set([...matches.values()].filter(Boolean).map(l=>l.id))
+  const others=old.loans.filter(l=>!matched.has(l.id)&&(l.closed||merge))
+  const retained=new Set(others.map(l=>l.id))
+  const keep=new Set(retained)
   for(const p of ordered){
     const prev=matches.get(p)
     const loan={id:prev?.id??++state.seq,bank:p.bank,title:p.title,currency:'UZS',closed:0,
-      total:p.total,balance:p.balance,asOf,through:p.through,statement:p.statement,
+      contract:p.contract,total:p.total,balance:p.balance,asOf,through:p.through,statement:p.statement,
       hour:prev?.hour??10,minute:prev?.minute??0,lead:prev?.lead??-1,
       remindDay:prev?.remindDay??0,previous:prev?.previous??true}
-    check(money(loan.total)&&money(loan.balance)&&loan.bank&&loan.title)
+    check(money(loan.total)&&(loan.balance===0||money(loan.balance))&&loan.bank&&loan.title)
     state.loans.push(loan)
     if(prev)keep.add(prev.id)
     const prior=prev?old.bills.filter(b=>b.loan===prev.id):[]
@@ -47,7 +61,7 @@ export function replacePlan(old,manifest){
     for(const b of prior){
       const key=monthOf(b)
       // Existing payments are facts. A forecast cannot replace them.
-      if(b.rest<b.amount || key<manifest.first){
+      if(b.rest<b.amount || key<manifest.first || (prev.asOf&&!b.forecast)){
         state.bills.push({...b})
         schedule.delete(key)
       }
@@ -62,11 +76,17 @@ export function replacePlan(old,manifest){
       state.bills.push({...b,amount:value,rest:value,forecast:true})
     }
   }
-  state.loans.push(...old.loans.filter(l=>l.closed))
-  state.bills.push(...old.bills.filter(b=>old.loans.some(l=>l.id===b.loan&&l.closed)))
+  state.loans.push(...others)
+  if(merge){
+    const rank=new Map(old.loans.map((l,i)=>[l.id,i]))
+    state.loans.sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity))
+  }
+  state.bills.push(...old.bills.filter(b=>retained.has(b.loan)))
   state.bills.sort((a,b)=>a.due.localeCompare(b.due))
   state.payments=old.payments.filter(p=>keep.has(p.loan))
-  check(state.payments.every(p=>!p.bill||state.bills.some(b=>b.id===p.bill&&b.loan===p.loan)))
+  const billLoans=new Map(state.bills.map(b=>[b.id,b.loan]))
+  check(state.payments.every(p=>!p.bill||billLoans.get(p.bill)===p.loan))
+  check(Number.isSafeInteger(state.bills.reduce((n,b)=>n+b.amount,0)))
   check(new Set(state.loans.map(l=>l.id)).size===state.loans.length)
   check(new Set(state.bills.map(b=>b.id)).size===state.bills.length)
   return state
@@ -74,15 +94,17 @@ export function replacePlan(old,manifest){
 
 // Store the previous ledger in D1 in the same transaction as its replacement.
 // The unique backup key also prevents applying a migration twice.
-export async function swapLedger(db,row,state,reason){
+export async function swapLedger(db,row,state,reason,ticket){
   const ledger=JSON.stringify(state)
   check(new TextEncoder().encode(ledger).length<1800000,'Недостаточно места для импорта')
-  const condition='id=1 AND rev=? AND owner=?'
+  const condition='rev=? AND owner=?'+(ticket?' AND EXISTS (SELECT 1 FROM uploads WHERE owner=journals.owner AND id=? AND expires>?)':'')
+  const params=[row.rev,row.owner,...(ticket?[ticket,Date.now()]:[])]
   const results=await db.batch([
-    db.prepare('INSERT INTO ledger_backups (owner,reason,rev,ledger) SELECT owner,?,rev,ledger FROM tracker WHERE '+condition)
-      .bind(reason,row.rev,row.owner),
-    db.prepare('UPDATE tracker SET ledger=?,rev=rev+1 WHERE '+condition)
-      .bind(ledger,row.rev,row.owner)
+    db.prepare('INSERT INTO ledger_backups (owner,reason,rev,ledger) SELECT owner,?,rev,ledger FROM journals WHERE '+condition)
+      .bind(reason,...params),
+    db.prepare('UPDATE journals SET ledger=?,wake=?,rev=rev+1 WHERE '+condition)
+      .bind(ledger,nextWake(state),...params),
+    ...(ticket?[db.prepare('DELETE FROM uploads WHERE owner=? AND id=? AND changes()=1').bind(row.owner,ticket)]:[])
   ])
   check(results[1].meta.changes===1,'Данные изменились. Обновите страницу.',409)
 }
