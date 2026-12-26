@@ -82,7 +82,7 @@ async function webhook(env,update){
   await telegram(env.BOT_TOKEN,'setChatMenuButton',{
     chat_id:id,menu_button:{type:'web_app',...button(row.url)}
   })
-  await send(env,row,'Добавьте кредит или отметьте оплату. Напоминания приходят по времени Ташкента.')
+  await send(env,row,'Выберите месяц и отметьте оплаченные кредиты. Время напоминаний — Ташкент.')
 }
 
 async function api(env,request,x) {
@@ -91,11 +91,11 @@ async function api(env,request,x) {
   const row=await env.DB.prepare('SELECT rev,ledger FROM tracker WHERE id=1 AND owner=?').bind(owner).first()
   check(row,deny,403)
   const state=JSON.parse(row.ledger)
-  const {today}=clock()
+  const {today,hour,minute}=clock()
   if(x.action || extend(state,today)){
     if(x.action){
       check(row.rev===x.rev,conflict,409)
-      change(state,x,today)
+      change(state,x,today,hour*60+minute)
       extend(state,today)
     }
     const ledger=JSON.stringify(state)

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {createHmac} from 'node:crypto'
 import {Miniflare} from 'miniflare'
-import {clock,change,empty,notices} from '../src/ledger.js'
+import {clock,change,empty,notices,extend,reminderDate} from '../src/ledger.js'
 import {userId} from '../src/worker.js'
 
 const token='test-only', setup='only-local-integration-test'
@@ -32,7 +32,7 @@ test('Tashkent, leap year, early and partial payments, custom reminders',()=>{
   assert.throws(()=>apply({...pay,amount:16000000}))
   assert.throws(()=>apply({...pay,paid:'2024-01-16'}))
   apply({...pay,amount:15000000})
-  assert.equal(notices(s,{today:'2024-02-29',hour:10}).length,1)
+  assert.equal(notices(s,{today:'2024-02-29',hour:10}).length,0)
   apply({action:'undo',payment:s.payments[0].id,loan:1})
   assert.equal(s.bills[1].rest,15000000)
   apply({...pay,bill:'0'})
@@ -67,8 +67,12 @@ test('Worker, D1, single-use link, concurrent payments, cron deduplication',asyn
   assert.equal((await start(123,secret)).status,200)
   await start(124,secret)
   assert.equal((await api({},124)).status,403)
-  assert.equal((await api(loan)).status,200)
-  const pay={action:'pay',loan:1,bill:'2',rev:1,paid:'2023-12-01',amount:loan.amount}
+  const today=clock().today
+  const firstMonth=today.slice(0,7)
+  const current={...loan,firstMonth,remindDay:Number(today.slice(8)),period:'same'}
+  const first=await (await api(current)).json()
+  const second=await (await api({...current,bank:'Другой',rev:first.rev})).json()
+  const pay={action:'pay',loan:1,bill:'2',rev:second.rev,month:firstMonth,amount:loan.amount}
   const responses=await Promise.all([api(pay),api(pay)])
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,409])
   const state=await (await api()).json()
@@ -79,8 +83,8 @@ test('Worker, D1, single-use link, concurrent payments, cron deduplication',asyn
   await worker.scheduled({cron:'*/10 * * * *'})
   const sent=calls.filter(c=>c.method==='sendMessage')
   assert.equal(sent.length,2)
-  assert.match(sent[1].body.text,/29.02.2024/)
-  assert.doesNotMatch(sent[1].body.text,/31.01.2024/)
+  assert.match(sent[1].body.text,/Другой/)
+  assert.doesNotMatch(sent[1].body.text,/Банк/)
 })
 
 test('Recurring instalments, February, reminder time and early payment',async()=>{
@@ -112,7 +116,7 @@ test('Custom order, month-end and early next-month reminders',()=>{
  assert.deepEqual(s.loans.map(l=>l.id),ids)
  assert.throws(()=>apply({action:'reorder',order:[1,1]}))
  const at=today=>notices(s,{today,hour:10})
- assert.match(at('2024-01-25')[0].text,/29.02.2024/)
+ assert.match(at('2024-01-25')[0].text,/за февраль 2024/)
  assert.equal(at('2024-01-26').length,0)
  assert.equal(at('2024-02-29').length,1)
  apply({action:'pay',loan:1,bill:3,paid:'2024-01-01',amount:loan.amount})
@@ -131,5 +135,49 @@ test('Reminder page can change notification time without changing the instalment
   assert.equal(s.loans[0].target,target)
   const at=minute=>notices(s,{today:'2024-01-25',hour:12,minute})
   assert.equal(at(29).length,0)
-  assert.match(at(30)[0].text,/29.02.2024/)
+  assert.match(at(30)[0].text,/за февраль 2024/)
+})
+
+test('Pay ahead across New Year without submitting a payment date',()=>{
+  const s=empty()
+  const today='2026-12-20'
+  const apply=x=>change(s,x,today)
+  apply({action:'add',firstMonth:'2026-12',bank:'Bank',title:'',amount:50000,currency:'UZS',
+    remindDay:25,period:'previous',hour:10,minute:0,lead:0})
+  extend(s,today)
+  const at=()=>notices(s,{today:'2026-12-25',hour:10})
+  const mark={action:'pay',loan:1,bill:3,month:'2027-01',amount:20000}
+  assert.throws(()=>apply({...mark,month:'2026-12'}))
+  apply(mark)
+  assert.equal(s.bills[0].rest,50000)
+  assert.equal(s.bills[1].rest,30000)
+  assert.match(at()[0].text,/за январь 2027/)
+  assert.equal(s.payments[0].marked,true)
+  apply({...mark,amount:30000})
+  assert.equal(at().length,0)
+  assert.throws(()=>apply(mark))
+  apply({action:'undo',loan:1,payment:s.payments[0].id})
+  assert.equal(at().length,1)
+})
+
+test('One-off reminders can be set before or after the old due day, muted or reset',()=>{
+  const s=empty()
+  const apply=x=>change(s,x,'2024-01-01',600)
+  apply({...loan,first:'2024-01-01',day:1,remindDay:31,period:'previous'})
+  const once={action:'remind',loan:1,bill:3,month:'2024-02',mode:'once',reminder:'2024-02-18',hour:12,minute:30}
+  assert.throws(()=>apply({...once,reminder:'2024-01-01',hour:9}))
+  apply(once)
+  const at=(today,minute=30)=>notices(s,{today,hour:12,minute})
+  assert.equal(at('2024-01-31').length,0)
+  assert.equal(at('2024-02-18',29).length,0)
+  assert.match(at('2024-02-18')[0].text,/за февраль 2024/)
+  assert.equal(at('2024-02-19').length,0)
+  assert.equal(at('2024-02-29').length,1)
+  apply({...once,mode:'off'})
+  assert.equal(reminderDate(s.bills[1],s.loans[0]),null)
+  apply({...once,mode:'repeat'})
+  assert.equal(at('2024-01-31').length,1)
+  apply({...once,reminder:'2024-01-15'})
+  apply({action:'pay',loan:1,bill:3,month:'2024-02',amount:loan.amount})
+  assert.equal(at('2024-01-15').length,0)
 })

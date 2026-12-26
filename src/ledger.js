@@ -38,11 +38,14 @@ function details(x) {
     minute:number(x.minute??0,0,59),lead:number(x.lead,-1,365),hour:number(x.hour,0,23)}
 }
 function add(state,x) {
-  const first=day(x.first)
+  // Keep old bills readable. For new loans the day is just a storage anchor.
+  const monthly=x.firstMonth!=null
+  const first=day(monthly?x.firstMonth+'-01':x.first)
+  if(monthly)check(x.remindDay!=null)
   check(first<'2250-01-01')
-  const count=number(x.count,1,600), target=number(x.day,1,31)
+  const count=monthly?1:number(x.count,1,600), target=monthly?1:number(x.day,1,31)
   const loan={id:++state.seq, ...details(x), closed:0}
-  if(x.repeat) Object.assign(loan,{target,monthly:amount(x.amount)})
+  if(monthly||x.repeat) Object.assign(loan,{target,monthly:amount(x.amount)})
   state.loans.push(loan)
   const [y,m]=first.split('-').map(Number)
   for(let i=0;i<count;i++){
@@ -74,7 +77,7 @@ export function extend(state,today){
   state.bills.sort((a,b)=>a.due.localeCompare(b.due))
   return true
 }
-export function change(state,x,today) {
+export function change(state,x,today,localTime) {
   const loan=state.loans.find(l=>l.id===x.loan)
   if(x.action==='reorder'){
     const ids=x.order
@@ -98,12 +101,9 @@ export function change(state,x,today) {
       check(!loan.closed,'Кредит в архиве')
       if(x.action==='edit') {
         check(x.currency===loan.currency)
-        if(x.remindDay!=null && (Number(x.remindDay)!==loan.remindDay || (x.period==='previous')!==loan.previous)){
-          for(const b of state.bills) if(b.loan===loan.id && b.rest) b.reminder=null
-        }
         Object.assign(loan,details(x))
         if(x.monthly){
-          const target=number(x.day,1,31), monthly=amount(x.monthly)
+          const target=number(x.day??loan.target??1,1,31), monthly=amount(x.monthly)
           if(loan.monthly) Object.assign(loan,{target,monthly})
           for(const b of state.bills){
             if(b.loan!==loan.id || b.due.slice(0,7)<today.slice(0,7) || b.rest!==b.amount) continue
@@ -116,17 +116,40 @@ export function change(state,x,today) {
         const id=number(x.bill,0,state.seq)
         const bill=state.bills.find(b=>b.id===id && b.loan===loan.id)
         check(bill || (x.action==='pay' && !id))
+        if(x.month!=null)check(bill&&bill.due.slice(0,7)===x.month,'Выберите месяц заново')
+        if(x.action==='remind'){
+          check(bill&&bill.rest,'Этот месяц уже оплачен')
+          check(['once','off','repeat'].includes(x.mode))
+          if(x.mode==='once'){
+            const date=day(x.reminder)
+            const minutes=number(x.hour,0,23)*60+number(x.minute,0,59)
+            check(date>today || (date===today && (localTime==null || minutes>localTime)),
+              'Выберите будущее время по Ташкенту')
+            Object.assign(bill,{reminder:date,reminderMinutes:minutes})
+          }else{
+            bill.reminder=null
+            delete bill.reminderMinutes
+          }
+          bill.muted=x.mode==='off'
+          return
+        }
         const sum=amount(x.amount)
         if(x.action==='adjust'){
-          const due=day(x.due), reminder=x.reminder?day(x.reminder):null
-          check(!reminder || reminder<=due,'Напоминание должно быть не позднее срока платежа')
+          const due=day(x.due??bill.due), reminder=x.reminder?day(x.reminder):null
+          check(due.slice(0,7)===bill.due.slice(0,7),'Месяц взноса нельзя изменить')
           const paid=bill.amount-bill.rest
           check(sum>=paid,'Уже внесено больше этой суммы')
           check(!state.bills.some(b=>b.loan===loan.id && b.id!==id && b.due===due),
             'На эту дату уже назначен взнос')
-          Object.assign(bill,{due,reminder,amount:sum,rest:sum-paid})
+          if(x.reminder!==undefined && reminder!==bill.reminder){
+            bill.reminder=reminder
+            delete bill.reminderMinutes
+            delete bill.muted
+          }
+          Object.assign(bill,{due,amount:sum,rest:sum-paid})
         } else if(x.action==='pay'){
-          const paid=day(x.paid)
+          const marked=x.month!=null
+          const paid=marked?today:day(x.paid)
           check(paid<=today,'Будущую дату оплаты указать нельзя')
           if(bill){
             check(sum<=bill.rest,'Сумма больше остатка взноса. Запишите разницу отдельно')
@@ -134,7 +157,7 @@ export function change(state,x,today) {
           }
           const time=x.time||''
           check(!time || /^([01]\d|2[0-3]):[0-5]\d$/.test(time))
-          state.payments.push({time,id:++state.seq,loan:loan.id,bill:id||null,paid,
+          state.payments.push({time,...(marked?{marked:true}:{}),id:++state.seq,loan:loan.id,bill:id||null,paid,
             amount:sum,note:String(x.note||'').slice(0,160)})
           state.payments.sort((a,b)=>b.paid.localeCompare(a.paid)||b.id-a.id)
         } else check(false)
@@ -148,6 +171,7 @@ export function change(state,x,today) {
 }
 
 export function reminderDate(b,l){
+  if(b.muted)return null
   if(b.reminder)return b.reminder
   if(l.remindDay===0)return null
   if(l.remindDay){
@@ -163,14 +187,15 @@ export function notices(state,{today,hour,minute=0}) {
   const result=[]
   for(const bill of state.bills){
     const l=loans.get(bill.loan)
-    if(l.closed || !bill.rest || hour*60+minute<l.hour*60+(l.minute||0)) continue
+    const at=bill.reminderMinutes??(l.hour*60+(l.minute||0))
+    if(l.closed || !bill.rest || hour*60+minute<at) continue
     const start=reminderDate(bill,l)
-    if(!start || (l.remindDay!=null ? start!==today : start>today))continue
-    const label=bill.due<today?'Срок прошёл':bill.due===today?'Сегодня срок оплаты':'Скоро платёж'
+    if(start!==today)continue
+    const month=new Date(bill.due).toLocaleDateString('ru-RU',{month:'long',timeZone:'UTC'})
     const value=(bill.rest/100).toLocaleString('ru-RU',{maximumFractionDigits:2})
     result.push({
-      key:bill.id+'-'+(today<bill.due?start:today),
-      text:label+' · '+bill.due.split('-').reverse().join('.')+'\n'+
+      key:bill.id+'-'+start,
+      text:'Напоминание за '+month+' '+bill.due.slice(0,4)+'\n'+
         [l.bank,l.title].filter(Boolean).join(' · ')+'\nОсталось '+value+' '+(l.currency==='UZS'?'сум':l.currency)
     })
   }

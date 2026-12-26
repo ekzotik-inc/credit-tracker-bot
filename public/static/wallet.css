@@ -301,3 +301,8 @@ button:active:not(:disabled){opacity:.75}
 @keyframes success{25%{box-shadow:0 0 0 1px var(--mint),0 0 14px #60e6bf30}}
 @keyframes notify{0%,100%{opacity:0;transform:translate(-50%,8px)}10%,90%{opacity:1;transform:translate(-50%,0)}}
 @media(prefers-contrast:more){:root{--muted:#e8eeff;--line:#ffffff52}.hero{box-shadow:0 0 0 1px currentColor}}
+.mark-amount{margin-top:10px;font-size:24px;font-weight:620;letter-spacing:-.035em}
+.partial summary{cursor:pointer;color:var(--blue);font-size:13px;line-height:44px}
+.partial label{margin-top:0}
+.partial:not([open]) input{display:none}
+form .example,form .remind-info{line-height:1.6}
