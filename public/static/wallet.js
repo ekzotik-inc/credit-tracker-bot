@@ -396,6 +396,7 @@ function sheet(title,content,button,action,params={},message='Сохранено
  if(action==='reorder')data.order=Array.from(form.querySelectorAll('[data-sort]'),el=>Number(el.dataset.sort))
  await api({action,...params,...data})
  if(action==='add'){currency=data.currency;month=data.firstMonth}
+ if(action==='restorePrevious'){showArchive=false;historyMonth=''}
  if(action==='pay'&&Number(data.bill)){month=db.bills.find(b=>b.id===Number(data.bill)).due.slice(0,7)}
  await dismiss()
  render(action,action==='add'?db.loans.at(-1).id:params.loan)
@@ -443,6 +444,22 @@ function loanIcon(l){
  if(/телефон|смартфон|iphone/i.test(l.title))return 'phone'
  return 'bank'
 }
+function brandBadge(l){
+ const id=appIcons.get(l.bank.trim().toLowerCase())
+ return id?`<img class="badge app-logo" width="37" height="37" src="/static/apps/${id}.jpg" alt="">`:
+   `<span class="badge">${icon(loanIcon(l))}</span>`
+}
+function statement(id){
+ const l=loan(id)
+ sheet('За '+fullMonth(month).toLowerCase(),`<h3>${nameOf(l)}</h3>`+
+   amount('Платёж по выписке · '+l.currency,'amount',null)+
+   '<p>Сумма добавится только за выбранный месяц. После внесения отметьте оплату.</p>',
+   'Добавить платёж','statement',{loan:id,month})
+}
+function restorePrevious(){
+ sheet('Вернуть прежний список?', '<p>Кредиты, оплаты и напоминания вернутся к состоянию до импорта. Изменения после импорта останутся только в резервной копии.</p>',
+   'Вернуть прежние записи','restorePrevious',{},'Прежние записи восстановлены')
+}
 function card(l,b){
  const p=b&&db.payments.find(p=>p.bill===b.id)
  const done=b&&!b.rest
@@ -451,10 +468,13 @@ function card(l,b){
  const tone=done?'green':'peach'
  const period='За '+fullMonth(month).toLowerCase()
  const label=l.title?esc(l.title):'Кредит'
+ const unscheduled=l.statement&&month<=l.through?
+   `<button class="link statement" onclick="statement(${l.id})">Указать платёж ${icon('plus')}</button>`:
+   '<small class="no-bill">В этом месяце платежа нет</small>'
  return `<article data-loan="${l.id}">
  <button class="top" onclick="details(${l.id},${b?.id||0})">
-   <span class="badge">${icon(loanIcon(l))}</span>
-   <span class="grow"><strong>${esc(l.bank)}</strong><small>${label}</small>${l.total?`<small class="principal">${money(l.total)}</small>`:''}</span>
+   ${brandBadge(l)}
+   <span class="grow"><strong>${esc(l.bank)}</strong><small>${label}</small>${l.total&&!l.asOf?`<small class="principal">${money(l.total)}</small>`:''}</span>
    <span class="sr">Изменить кредит</span>
  </button>
  ${b?`<button class="info ${done?'settled':'pay'}" role="checkbox" aria-checked="${done?'true':p?'mixed':'false'}"
@@ -469,7 +489,7 @@ function card(l,b){
      ${done?'':`<span>${icon('bell')}<span class="sr">Напоминание</span>${reminder(b,l)}</span>`}
    </button>
    ${done&&next?`<button class="future ${next.rest?'':'paid'}" onclick="move(1)"><span>${monthLabel(nextMonth(month))} ${icon('next')}</span>${!next.rest?'Оплачено':next.rest===next.amount?'Не оплачено':'Частично'}</button>`:!done?`<button class="record" onclick="pay(${b.id})">${p?'Доплатить '+money(b.rest):'Я оплатил'}</button>`:''}
- </div>`:'<small class="no-bill">В этом месяце платежа нет</small>'}
+ </div>`:unscheduled}
  </article>`
 }
 function reviewPayment(id){
@@ -496,7 +516,7 @@ function timeline(items,key,row){
 }
 function eventRow(l,action,value,detail,sub,kind=''){
  return `<button class="event ${kind}" onclick="${action}">
-   <span class="badge">${icon(loanIcon(l))}</span>
+   ${brandBadge(l)}
    <span class="grow"><strong>${esc(l.bank)}</strong><small>${esc(l.title||'Кредит')}</small></span>
    <span class="event-value"><strong>${value}</strong><small>${detail}</small></span>
    ${icon('next')}
@@ -583,6 +603,7 @@ function historyPage(){
  return header+`<section class="loans journal">
  <div class="row heading"><h2>${showArchive?'Архив':'Платежи'}</h2>
  <button class="link" onclick="setArchive(${!showArchive})">${icon(showArchive?'prev':'archive')}${showArchive?'К платежам':'Архив · '+closed.length}</button></div>
+ ${showArchive&&db.imported?`<button class="link restore-previous" onclick="restorePrevious()">${icon('history')} Вернуть список до импорта</button>`:''}
  ${showArchive&&closed.length?archiveList:!showArchive&&rows?rows:
  `<div class="empty">${icon(showArchive?'archive':'history')}<h2>${showArchive?'Архив пуст':'Платежей пока нет'}</h2><p>${showArchive?'Здесь появятся закрытые кредиты.':'Здесь появятся отметки за каждый месяц.'}</p></div>`}
  </section>`
@@ -682,6 +703,7 @@ function loansPage(){
    return matches.length?matches.map(b=>card(l,b)):[card(l)]
  })
  const count=due.filter(b=>!b.rest).length
+ const openCards=list.filter(l=>l.statement&&month<=l.through&&!due.some(b=>b.loan===l.id)).length
  const paidAmount=(paid/100).toLocaleString('ru-RU',{maximumFractionDigits:2})
  const currenciesBar=cs.length>1?`<div class="currencies">${cs.map(c=>`<button class="chip" aria-pressed="${currency===c}" onclick="currency='${c}';render()">${c}</button>`).join('')}</div>`:''
  return pageHeader(`
@@ -704,6 +726,7 @@ function loansPage(){
  <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2>
  <div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">'+icon('sort')+' Порядок</button>':''}
  <button class="add primary" aria-label="Добавить кредит" onclick="edit()">${icon('plus')}</button></div></div>
+ ${db.imported?`<p class="plan-hint">Прогноз от ${fmt(db.imported)}${openCards?' · Карт без суммы — '+openCards:''}</p>`:''}
  <div class="cards">${rows.join('')||`<div class="empty">${icon('wallet')}<h2>Пока нет кредитов</h2><button class="primary" onclick="edit()">Добавить первый кредит</button></div>`}</div>
  </section>
 `
@@ -724,8 +747,8 @@ function edit(id){
  sheet(id?'Изменить кредит':'Новый кредит',
  field('Банк','bank',l.bank,'text','required maxlength="60" placeholder="Например, Kapitalbank"')+
  field('Название · необязательно','title',l.title,'text','maxlength="60" placeholder="Например, автомобиль"')+
- `<div class="pair">${amount('Платёж в месяц','amount',monthly)}${id?'<b>'+l.currency+'</b>':select('Валюта','currency',currencies.map(c=>opt(c,c,c===currency)).join(''))}</div>`+
- field('Сумма кредита · необязательно','total',decimal(l.total),'text','inputmode="decimal"')+
+ (l.asOf?'':`<div class="pair">${amount('Платёж в месяц','amount',monthly)}${id?'<b>'+l.currency+'</b>':select('Валюта','currency',currencies.map(c=>opt(c,c,c===currency)).join(''))}</div>`)+
+ field(l.statement?'Лимит карты':'Сумма кредита · необязательно','total',decimal(l.total),'text','inputmode="decimal"')+
  (id?'':select('Первый месяц учёта','firstMonth',monthOptions()))+
  reminderFields(l),
  'Сохранить',id?'edit':'add',id?{loan:id,currency:l.currency,oldAmount:monthly}:{})
@@ -825,7 +848,13 @@ function line(p){
 
 function details(id,bid){
  const l=loan(id)
- sheet('Кредит',`<h3>${nameOf(l)}</h3><button type="button" class="primary full" onclick="edit(${id})">Изменить кредит</button>
+ const report=l.asOf?`<div class="entry">
+  <small>Остаток по отчёту на ${fmt(l.asOf)}</small>
+  <b>${money(l.balance,l.currency)}</b>
+  <small>${l.statement?'Лимит карты':'Сумма договора'} · ${money(l.total,l.currency)}</small>
+  <small>До ${fullMonth(l.through).toLowerCase()}</small>
+ </div><p>${l.statement?'Сумму платежа укажите по выписке за каждый месяц.':'Взносы рассчитаны по прогнозу из отчёта. Точную сумму проверьте в приложении.'}</p>`:''
+ sheet('Кредит',`<h3>${nameOf(l)}</h3>${report}<button type="button" class="primary full" onclick="edit(${id})">Изменить кредит</button>
  ${bid&&bill(bid).rest?`<button type="button" class="secondary full" onclick="adjust(${bid})">Изменить сумму за месяц</button>`:''}
  ${db.payments.filter(p=>p.loan===id).map(line).join('')}
  <button type="button" class="red" onclick="archive(${id})">Закрыть кредит</button>`)

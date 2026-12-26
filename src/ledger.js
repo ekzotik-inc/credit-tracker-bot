@@ -99,10 +99,16 @@ export function change(state,x,today,localTime) {
       if(p.bill) state.bills.find(b=>b.id===p.bill).rest+=p.amount
     } else {
       check(!loan.closed,'Кредит в архиве')
-      if(x.action==='edit') {
+      if(x.action==='statement'){
+        check(loan.statement&&/^\d{4}-\d{2}$/.test(x.month)&&x.month<=loan.through)
+        const due=day(x.month+'-01')
+        check(!state.bills.some(b=>b.loan===loan.id&&b.due.startsWith(x.month)),'Взнос за этот месяц уже есть')
+        const value=amount(x.amount)
+        state.bills.push({id:++state.seq,loan:loan.id,due,amount:value,rest:value,reminder:null})
+      }else if(x.action==='edit') {
         check(x.currency===loan.currency)
         Object.assign(loan,details(x))
-        if(x.monthly){
+        if(x.monthly&&!loan.asOf){
           const target=number(x.day??loan.target??1,1,31), monthly=amount(x.monthly)
           if(loan.monthly) Object.assign(loan,{target,monthly})
           for(const b of state.bills){
@@ -146,6 +152,7 @@ export function change(state,x,today,localTime) {
             delete bill.reminderMinutes
             delete bill.muted
           }
+          if(sum!==bill.amount)delete bill.forecast
           Object.assign(bill,{due,amount:sum,rest:sum-paid})
         } else if(x.action==='pay'){
           const marked=x.month!=null

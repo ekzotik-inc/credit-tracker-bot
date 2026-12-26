@@ -339,3 +339,12 @@ form .example,form .remind-info{line-height:1.6}
 @media(max-width:959px){
  [data-page=loans] .scene{height:clamp(128px,39vw,245px)}
 }
+
+.badge.app-logo{display:block;object-fit:cover;border-radius:25%;box-shadow:0 2px 6px #05182b44}
+.plan-hint{font-size:12px;margin:-4px 0 14px}
+.statement{font-size:12px;text-align:right;gap:3px}
+.statement svg{width:16px}
+.restore-previous{margin-bottom:12px}
+@media(max-width:345px){
+ .badge.app-logo{width:26px;height:26px}
+}

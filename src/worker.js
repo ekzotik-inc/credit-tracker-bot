@@ -1,3 +1,5 @@
+import {install} from './install.js'
+import {swapLedger} from './plans.js'
 import {weather} from './weather.js'
 import {BadRequest, check, change, clock, extend, empty, reminderDate, notices} from './ledger.js'
 
@@ -90,9 +92,21 @@ async function api(env,request,x) {
   check(owner,deny,403)
   const row=await env.DB.prepare('SELECT rev,ledger FROM tracker WHERE id=1 AND owner=?').bind(owner).first()
   check(row,deny,403)
-  const state=JSON.parse(row.ledger)
+  let state=JSON.parse(row.ledger)
   const {today,hour,minute}=clock()
-  if(x.action || extend(state,today)){
+  if(x.action==='restorePrevious'){
+    check(x.rev===row.rev,conflict,409)
+    check(state.imported,'Нет сохранённой копии')
+    const copy=await env.DB.prepare('SELECT ledger FROM ledger_backups WHERE owner=? AND reason=?')
+      .bind(owner,'before-'+state.imported).first()
+    check(copy,'Копия не найдена')
+    const previous=JSON.parse(copy.ledger)
+    previous.seq=Math.max(state.seq,previous.seq)
+    extend(previous,today)
+    await swapLedger(env.DB,{owner,rev:row.rev},previous,'replaced-'+row.rev)
+    row.rev++
+    state=previous
+  }else if(x.action || extend(state,today)){
     if(x.action){
       check(row.rev===x.rev,conflict,409)
       change(state,x,today,hour*60+minute)
@@ -155,6 +169,10 @@ export async function scheduled(event,env) {
 async function handle(request,env){
   const {origin,pathname}=new URL(request.url)
   if(pathname==='/health') return json({ok:true})
+  if(pathname==='/install-plan' && request.method==='POST'){
+    check(Number(request.headers.get('content-length'))<=32768,deny,413)
+    return json(await install(env,origin,await request.text(),digest))
+  }
   if(pathname==='/weather' && request.method==='GET')return weather(origin)
   check(request.method==='POST' && ['/api','/telegram','/connect'].includes(pathname),'Нет такого адреса',404)
   check(env.BOT_TOKEN,'Сначала укажите BOT_TOKEN в Cloudflare',503)
