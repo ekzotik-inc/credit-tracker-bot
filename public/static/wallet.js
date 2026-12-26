@@ -64,9 +64,8 @@ async function api(data={}){
  month??=nextMonth(db.today.slice(0,7))
 }
 function move(n){
- const d=new Date(month+'-01T00:00Z')
- d.setUTCMonth(d.getUTCMonth()+n)
- month=n?d.toISOString().slice(0,7):db.today.slice(0,7)
+ month=n?shiftMonth(month,n):db.today.slice(0,7)
+ if(!n)stripStart=null
  render()
 }
 const field=(label,key,val='',type='text',attrs='required')=>`<label>${label}<input name="${key}" type="${type}" value="${esc(val)}" ${attrs}></label>`
@@ -343,6 +342,8 @@ function pageHeader(controls,summary,extra=''){
 }
 
 function render(action,id){
+ const oldFill=$('.amount-track i')
+ const startRate=oldFill?oldFill.getBoundingClientRect().width/oldFill.parentElement.getBoundingClientRect().width:0
  const focused=view.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null
  document.title=screenNames[page]
  view.dataset.page=page
@@ -352,7 +353,18 @@ function render(action,id){
  highlightPage()
  syncBack()
  if(action==='navigate')return
- if(page==='loans')transition(action,id)
+ if(page==='loans'){
+   const fill=$('.amount-track i')
+   if(fill && Number.isFinite(startRate)){
+     animate(fill,[{transform:'scaleX('+startRate+')'},{transform:fill.style.transform}],420)
+   }
+   if(action==='pay'||action==='undo'||action==='adjust'){
+     animate($('.period-cell[aria-pressed=true] .month-ring'),[
+       {transform:'scale(.9)'},{transform:'scale(1.1)'},{transform:'none'}
+     ],360)
+   }
+   transition(action,id)
+ }
  else enter($('.hero'),9)
 }
 
@@ -413,7 +425,7 @@ const monthLabel=m=>new Date(m+'-01').toLocaleDateString('ru',{month:'long',time
 const billsFor=id=>db.bills.filter(b=>b.loan===id)
 const bill=id=>db.bills.find(b=>b.id===id)
 const payDate=p=>fmt(p.paid)+(p.time?' · '+p.time:'')
-const nextMonth=m=>new Date(Date.UTC(+m.slice(0,4),+m.slice(5),1)).toISOString().slice(0,7)
+const nextMonth=m=>shiftMonth(m,1)
 function reminder(b,l){
  return b.notify&&b.notify>=db.today?dayText(b.notify)+' · '+clockText(l,b):'Назначить напоминание'
 }
@@ -435,7 +447,7 @@ function card(l,b){
  const p=b&&db.payments.find(p=>p.bill===b.id)
  const done=b&&!b.rest
  const next=billsFor(l.id).find(i=>i.due.startsWith(nextMonth(month)))
- const status=done?'Оплачено':p?'Частично':'Не оплачено'
+ const status=done?'Оплачено':p?'Частично · '+esc(progress(b.amount,b.rest).label):'Не оплачено'
  const tone=done?'green':'peach'
  const period='За '+fullMonth(month).toLowerCase()
  const label=l.title?esc(l.title):'Кредит'
@@ -606,20 +618,71 @@ function shiftLoan(button,dir){
  enter(other,adjacent-other.offsetTop)
  row.scrollIntoView({block:'nearest'})
 }
+const shortMonths=['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек']
+function shiftMonth(key,delta){
+ const d=new Date(key+'-01T00:00Z')
+ d.setUTCMonth(d.getUTCMonth()+delta)
+ return d.toISOString().slice(0,7)
+}
+function progress(total,left){
+ const paid=total-left
+ const rate=total?paid/total*100:0
+ // Never show 0 or 100 for a partially paid month, even after rounding.
+ const amounts={total,paid,left,rate}
+ if(!total)return {...amounts,label:'—',state:'empty-month',status:'Нет платежей'}
+ if(!left)return {...amounts,label:'100%',state:'complete',status:'Оплачено'}
+ if(!paid)return {...amounts,label:'0%',state:'unpaid',status:'Не оплачено'}
+ const label=rate<1?'<1%':rate>99?'>99%':Math.round(rate)+'%'
+ return {...amounts,label,state:'part',status:'Частично'}
+}
+let stripStart
+function paymentWindow(activeIds){
+ // Keep the month buttons stationary on tap. Shift the window only at the ends.
+ if(!stripStart||month<stripStart||month>shiftMonth(stripStart,6)){
+   stripStart=shiftMonth(month,-3)
+ }
+ const months=new Map()
+ for(let i=0;i<7;i++)months.set(shiftMonth(stripStart,i),[])
+ for(const b of db.bills){
+   if(activeIds.has(b.loan))months.get(b.due.slice(0,7))?.push(b)
+ }
+ return Array.from(months,([key,bills])=>({
+   key,bills,...progress(sum(bills),sum(bills,'rest'))
+ }))
+}
+function monthStrip(months){
+ return `<div class="month-strip" role="group" aria-label="Оплата по месяцам">
+ ${months.map(({key,state,status,label,rate})=>{
+   const title=fullMonth(key)+' · '+status+(state==='empty-month'?'':' · '+label)
+   const content=state==='complete'?icon('tick'):state==='unpaid'?'':esc(label)
+   return `<button class="period-cell ${state}" data-month="${key}" aria-pressed="${key===month}"
+     title="${esc(title)}" aria-label="${esc(title)}" onclick="selectMonth('${key}')">
+     <span class="month-ring" style="--paid:${rate}%">${content}</span>
+     <span>${shortMonths[+key.slice(5)-1]}</span>
+   </button>`
+ }).join('')}
+ </div>`
+}
+function selectMonth(key){
+ if(key===month)return
+ month=key
+ render()
+}
+
 function loansPage(){
  const active=db.loans.filter(l=>!l.closed)
  const cs=[...new Set(active.map(l=>l.currency))]
  if(!cs.includes(currency))currency=cs[0]||'UZS'
  const list=active.filter(l=>l.currency===currency)
  const activeIds=new Set(list.map(l=>l.id))
- const due=db.bills.filter(b=>b.due.startsWith(month)&&activeIds.has(b.loan))
- const left=sum(due,'rest')
- const total=sum(due), paid=total-left
+ const months=paymentWindow(activeIds)
+ const {bills:due,total,paid,left,rate,label,status}=months.find(m=>m.key===month)
  const rows=list.flatMap(l=>{
    const matches=due.filter(b=>b.loan===l.id)
    return matches.length?matches.map(b=>card(l,b)):[card(l)]
  })
  const count=due.filter(b=>!b.rest).length
+ const paidAmount=(paid/100).toLocaleString('ru-RU',{maximumFractionDigits:2})
  const currenciesBar=cs.length>1?`<div class="currencies">${cs.map(c=>`<button class="chip" aria-pressed="${currency===c}" onclick="currency='${c}';render()">${c}</button>`).join('')}</div>`:''
  return pageHeader(`
  <div class="switch" role="group" aria-label="Месяц платежа">
@@ -628,9 +691,14 @@ function loansPage(){
   <button aria-label="Следующий месяц" onclick="move(1)">${icon('next')}</button>
  </div>
  `,`
-  <div class="row caption"><span>${icon('wallet')}Осталось внести</span><span class="deadline">${due.length?'Оплачено '+count+' из '+due.length:'Нет платежей'}</span></div>
+  <div class="row caption"><span>${icon('wallet')}Осталось внести</span><span class="deadline">${count?'Оплачено '+count+' из '+due.length:status}</span></div>
   <div class="big">${money(left)}</div>
-  <div class="sub">Внесено ${money(paid)} из ${money(total)}</div>
+  ${monthStrip(months)}
+  <div class="row payment-progress sub">
+   <span>${total?'Внесено '+paidAmount+' из '+money(total).replace(' сум',' сум'):'За этот месяц платежей нет'}</span>
+   <b>${esc(label)}</b>
+  </div>
+  <div class="amount-track" role="progressbar" aria-label="Оплачено за ${fullMonth(month).toLowerCase()}" aria-valuenow="${rate}" aria-valuetext="${esc(status+' '+label)}"><i style="transform:scaleX(${rate/100})"></i></div>
  `,currenciesBar)+`
  <section aria-label="Список кредитов" class="loans">
  <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2>
