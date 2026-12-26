@@ -1,4 +1,3 @@
-import {install} from './install.js'
 import {swapLedger} from './plans.js'
 import {weather} from './weather.js'
 import {BadRequest, check, change, clock, extend, empty, reminderDate, notices} from './ledger.js'
@@ -169,10 +168,6 @@ export async function scheduled(event,env) {
 async function handle(request,env){
   const {origin,pathname}=new URL(request.url)
   if(pathname==='/health') return json({ok:true})
-  if(pathname==='/install-plan' && request.method==='POST'){
-    check(Number(request.headers.get('content-length'))<=32768,deny,413)
-    return json(await install(env,origin,await request.text(),digest))
-  }
   if(pathname==='/weather' && request.method==='GET')return weather(origin)
   check(request.method==='POST' && ['/api','/telegram','/connect'].includes(pathname),'Нет такого адреса',404)
   check(env.BOT_TOKEN,'Сначала укажите BOT_TOKEN в Cloudflare',503)
