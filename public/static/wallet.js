@@ -195,67 +195,147 @@ function changePage(next){
  if(!lowPower&&!reduced.matches&&supported('6.1'))tg.HapticFeedback?.selectionChanged?.()
 }
 
-let waterAnimations=[]
+let flowAnimation
 function highlightPage(){
  const target=nav.querySelector('[data-page="'+page+'"]')
  const active=nav.querySelector('[aria-current]')
  if(active===target)return
- const drop=nav.querySelector('.drop')
- const old=drop.getBoundingClientRect()
+ const water=nav.querySelector('.flow')
+ const start=water.getBoundingClientRect()
  active?.removeAttribute('aria-current')
  target.setAttribute('aria-current','page')
  nav.hidden=false
- drop.style.gridColumn=String(pages.indexOf(page)+1)
- if(!active)return
- // Measure the moving drop, so a second tap redirects it from its current position.
- for(const animation of waterAnimations)animation.cancel()
- waterAnimations=[]
- if(lowPower||reduced.matches)return
- const end=drop.getBoundingClientRect()
- const dx=old.x+old.width/2-end.x-end.width/2
- const dy=old.y+old.height/2-end.y-end.height/2
- const jump=Math.min(48,27+Math.abs(dx)*.07)
- const duration=470
- function water(el,frames,ms,delay=0){
-   if(el.animate)waterAnimations.push(el.animate(frames,{id:'water',duration:ms,delay,easing:'linear'}))
- }
- const frame=(offset,x,y,sx,sy,angle=0)=>({offset,transform:`translate(${x}px,${y}px) rotate(${angle}deg) scale(${sx},${sy})`})
- const sign=Math.sign(dx)
- water(drop,[
-   frame(0,dx,dy,old.width/end.width,old.height/end.height),
-   frame(.09,dx*.98,dy+3,1.13,.84),
-   frame(.19,dx*.88,dy*.6-jump*.46,.85,1.16,-sign*32),
-   frame(.32,dx*.70,dy*.25-jump*.88,.91,1.1,-sign*56),
-   frame(.45,dx*.5,-jump,1.14,.89),
-   frame(.58,dx*.28,-jump*.85,.91,1.1,sign*56),
-   frame(.73,dx*.07,-jump*.39,.87,1.13,sign*27),
-   frame(.81,0,3,1.19,.79),
-   frame(.91,0,-2,.95,1.06),frame(1,0,0,1,1)
- ],duration)
- water(target.querySelector('svg'),[{transform:'translateY(0)'},{transform:'translateY(3px) scale(.9)'},{transform:'translateY(-2px) scale(1.08)'},{transform:'none'}],235,300)
- water(target.querySelector('.ripple'),[{transform:'scale(.68)',opacity:.9},{transform:'scale(1.65)',opacity:0}],350,355)
- for(const [i,bead] of target.querySelectorAll('i').entries()){
-   const x=i===0?-1:1
-   water(bead,[{transform:'translate(0,0) scale(.3)',opacity:0},{transform:`translate(${x*15}px,-16px)`,opacity:1},{transform:`translate(${x*21}px,-20px)`,opacity:.7},{transform:`translate(${x*28}px,-6px) scale(.2)`,opacity:0}],290,345+i*22)
- }
+ flowAnimation?.cancel()
+ water.style.left=pages.indexOf(page)*100/3+'%'
+ if(!active||lowPower||reduced.matches||!water.animate)return
+
+ // Stretch the same surface along the waterline, even when a tap interrupts a glide.
+ const end=water.getBoundingClientRect()
+ const dx=start.x+start.width/2-end.x-end.width/2
+ const side=Math.sign(dx)
+ const frame=(offset,remaining,width,depth,lean=0)=>({
+   offset,transform:`translateX(${dx*remaining}px) skewX(${lean*side}deg) scale(${width},${depth})`
+ })
+ flowAnimation=water.animate([
+   frame(0,1,start.width/end.width,start.height/end.height),
+   frame(.12,.94,1.16,.88,5),
+   frame(.30,.60,1.47,.62,12),
+   frame(.48,.19,1.31,.81,7),
+   frame(.63,-.024,.91,1.15,-3),
+   frame(.79,.01,1.04,.94,1),
+   frame(1,0,1,1)
+ ],{id:'water',duration:500,easing:'linear'})
 }
 
 function initNav(){
- nav.innerHTML='<span class="drop" aria-hidden="true"></span>'+pages.map((key,i)=>`
+ const edge='M-400 12H-8C26 12 31 4 60 4S94 12 128 12H520'
+ nav.innerHTML=`<svg class="flow" aria-hidden="true" viewBox="0 0 120 76" preserveAspectRatio="none">
+ <defs>
+  <radialGradient id="tide" gradientUnits="userSpaceOnUse" cx="60" cy="2" r="68">
+   <stop stop-color="#2aa8c8" stop-opacity=".54"/>
+   <stop offset=".62" stop-color="#167aa9" stop-opacity=".23"/>
+   <stop offset="1" stop-color="#0a2139" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="glint" gradientUnits="userSpaceOnUse" x1="0" x2="120">
+   <stop stop-color="#2f506c"/><stop offset=".22" stop-color="#38b7d2"/>
+   <stop offset=".5" stop-color="#a8ffff"/><stop offset=".78" stop-color="#38b7d2"/>
+   <stop offset="1" stop-color="#2f506c"/>
+  </linearGradient>
+ </defs>
+ <path fill="#0a2139" d="${edge}V260H-400Z"/>
+ <path fill="url(#tide)" d="${edge}V260H-400Z"/>
+ <path stroke="url(#glint)" stroke-width="1.5" d="${edge}"/>
+ <path fill="#a2ffff" d="M25 9Q60 2 95 9Q60 -4 25 9" opacity=".62"/>
+ </svg>`+pages.map((key,i)=>`
    <button data-page="${key}" aria-label="${screenNames[key]}" onclick="navigate('${key}')">
-    <span class="tab-icon">${icon(['home','bell','history'][i])}<span class="ripple"></span><i></i><i></i></span>
+    <span class="tab-icon">${icon(['home','bell','history'][i])}</span>
     ${['Кредиты','Напоминания','История'][i]}
    </button>`).join('')
 }
 
-function pageHeader(controls,summary){
+Object.assign(paths,{
+ cloud:'M6 18a4 4 0 0 1-.45-8A6.5 6.5 0 0 1 18 9a4.5 4.5 0 1 1 0 9Z',
+ partly:'M12 18a4 4 0 1 1 .3-8 5 5 0 0 1 9 3 3 3 0 0 1-1.8 5ZM5 13a5 5 0 1 1 9-5M9 1v1M2 4l1 1M1 10h1M15 4l1-1',
+ rain:'M5 15a4 4 0 0 1 1-8 6 6 0 0 1 12 0 4 4 0 0 1 1 8M9 14l-2 5m7-5-3 8m7-6-2 5',
+ snow:'M12 2v20M8 4l4 3 4-3M8 20l4-3 4 3M3 7l18 10M3 17 21 7M3 11l4-2-1-4m12 14-1-4 4-2M3 13l4 2-1 4M18 5l-1 4 4 2',
+ fog:'M3 7h13M6 12h15M2 17h16',
+ storm:'M6 16a4 4 0 0 1-1-8 6.5 6.5 0 0 1 13-1 4.5 4.5 0 0 1 1 9M14 10l-5 6h5l-4 6'
+})
+function condition({code,day}){
+ if(code===0)return [day?'sun':'moon','Ясно']
+ if(code<=2)return [day?'partly':'cloud',code===1?'Малооблачно':'Переменная облачность']
+ if(code===3)return ['cloud','Пасмурно']
+ if(code===45||code===48)return ['fog','Туман']
+ if(code>=95)return ['storm','Гроза']
+ if((code>=71&&code<=77)||code===85||code===86)return ['snow','Снег']
+ return ['rain',code<60?'Морось':code>=80?'Ливень':'Дождь']
+}
+let forecast,weatherPending=false,lastWeather=0
+const degrees=t=>Math.round(t).toString().replace('-','−')+'°'
+function weatherLabel(){
+ if(!forecast)return icon('cloud')+'<span>Ташкент</span>'+(weatherPending?'…':'—')
+ return icon(condition(forecast)[0])+'<span>Ташкент</span><b>'+degrees(forecast.temp)+'</b>'
+}
+function paintWeather(){
+ const button=$('.weather')
+ if(!button)return
+ button.innerHTML=weatherLabel()
+ button.setAttribute('aria-label',forecast?'Ташкент, '+degrees(forecast.temp)+', '+condition(forecast)[1]:'Погода в Ташкенте')
+}
+async function updateWeather(){
+ if(!db||weatherPending||document.hidden||Date.now()-lastWeather<600000)return
+ weatherPending=true
+ paintWeather()
+ try{
+   const response=await fetch('/weather',{signal:window.AbortSignal?.timeout?.(9000),credentials:'omit',referrerPolicy:'no-referrer'})
+   if(!response.ok)throw Error()
+   const data=await response.json()
+   if(!Number.isFinite(data.temp))throw Error()
+   forecast=data
+   lastWeather=Date.now()
+ }catch{
+   if(Date.now()-lastWeather>1800000)forecast=null
+ }finally{
+   weatherPending=false
+   paintWeather()
+   if(modal.open&&$('#loading-weather'))showWeather()
+ }
+}
+function showWeather(){
+ const w=forecast
+ if(!w){
+   sheet('Погода в Ташкенте',weatherPending?'<p id="loading-weather">Загружаю погоду…</p>':
+    '<p>Погода временно недоступна.</p><button type="button" class="secondary full" onclick="retryWeather()">Повторить</button>')
+   return
+ }
+ const [symbol,description]=condition(w)
+ const wind=w.wind.toLocaleString('ru',{maximumFractionDigits:1})
+ sheet('Ташкент',`<div class="conditions">
+  <div class="current">${icon(symbol)} ${degrees(w.temp)}C</div>
+  <h3>${description}</h3>
+  <p>Ощущается как ${degrees(w.feels)}C</p></div>
+  <div class="climate"><span>Минимум и максимум</span><b>${degrees(w.low)} / ${degrees(w.high)}</b></div>
+  <div class="climate"><span>Ветер</span><b>${wind} м/с</b></div>
+  <div class="climate"><span>Влажность</span><b>${w.humidity}%</b></div>
+  <div class="climate"><small>${dayText(w.time.slice(0,10))} · ${esc(w.time.slice(11,16))}</small>
+  <a class="link" href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo ↗</a></div>`)
+}
+async function retryWeather(){
+ const retry=form.querySelector('.secondary')
+ retry.disabled=true
+ await updateWeather()
+ if(modal.open&&retry.isConnected)showWeather()
+}
+
+function pageHeader(controls,summary,extra=''){
  return `<header>
  <div class="sky">
  <div class="row title"><h1 id="page-title" aria-live="polite">${screenNames[page]}</h1>
  <button id="theme" role="switch" aria-label="Ночная тема" aria-checked="${document.documentElement.dataset.theme==='night'}" onclick="toggleTheme()">
   <span class="toggle">${icon('moon')}${icon('sun')}<i></i></span>
  </button></div>
- ${controls}
+ <div class="head-tools">${controls}<button class="weather" onclick="showWeather()" aria-label="Погода в Ташкенте"></button></div>
+ ${extra}
  <section class="hero" aria-label="Сводка" aria-live="polite">${summary}</section>
  </div>
  <div class="scene" aria-hidden="true"></div>
@@ -268,6 +348,7 @@ function render(action,id){
  view.dataset.page=page
  view.innerHTML=page==='loans'?loansPage():page==='reminders'?remindersPage():historyPage()
  if(focused)Array.from(view.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===focused)?.focus({preventScroll:true})
+ paintWeather()
  highlightPage()
  syncBack()
  if(action==='navigate')return
@@ -552,12 +633,11 @@ function loansPage(){
   <button title="Перейти к текущему месяцу" onclick="move(0)">${monthLabel(month)} ${month.slice(0,4)}</button>
   <button aria-label="Следующий месяц" onclick="move(1)">${icon('next')}</button>
  </div>
- ${currenciesBar}
  `,`
   <div class="row caption"><span>${icon('wallet')}Осталось внести</span><span class="deadline">${nearest?(nearest.due<db.today?'Долг с ':'Ближайший · ')+fmt(nearest.due).slice(0,5):due.length?'Всё оплачено':'Нет платежей'}</span></div>
   <div class="big">${money(left)}</div>
   <div class="sub">Внесено ${money(paid)} из ${money(total)}</div>
- `)+`
+ `,currenciesBar)+`
  <section aria-label="Список кредитов" class="loans">
  <div class="row heading"><h2>Кредиты <em>${list.length}</em></h2>
  <div class="tools">${active.length>1?'<button class="link" onclick="sortLoans()">'+icon('sort')+' Порядок</button>':''}
@@ -637,6 +717,11 @@ function undo(id){
  sheet('Отменить запись?',`<p>${nameOf(loan(p.loan))} · ${fmt(p.paid)} · ${money(p.amount,loan(p.loan).currency)}. Сумма будет удалена из истории, остаток взноса пересчитается.</p>`,'Удалить запись','undo',{loan:p.loan,payment:id},'Запись отменена')
 }
 initNav()
-api().then(render).catch(e=>{
+api().then(()=>{
+ render()
+ updateWeather()
+ setInterval(updateWeather,600000)
+ document.addEventListener('visibilitychange',updateWeather)
+}).catch(e=>{
  view.innerHTML=`<div class="empty"><h2>Вход через Telegram</h2><p>${esc(e.message)}</p><button class="secondary" onclick="location.reload()">Повторить</button></div>`
 })
